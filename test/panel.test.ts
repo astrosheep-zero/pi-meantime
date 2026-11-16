@@ -86,7 +86,7 @@ test('TUI panel selects, expands, cancels, refreshes and releases resources on c
     const reopened = command();
     panel!.handleInput!('\r');
     assert.match(text(), /recent output/);
-    assert.match(text(), /✓/, 'the cooperatively cancelled task settles with the completed glyph');
+    assert.match(text(), /◉/, 'the cooperatively cancelled task settles with the completed seal');
     await sleep(10); assert.equal(pi.notifications.length, 1);
     panel!.handleInput!('\u001b'); await reopened;
     assert.equal(closed, 2);

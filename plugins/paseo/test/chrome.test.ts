@@ -6,7 +6,7 @@ import { build } from "esbuild";
 // loads bare in node, the same trick rows.test.ts uses.
 const bundle = await build({ entryPoints: [new URL("../client/chrome.ts", import.meta.url).pathname],
   bundle: true, write: false, platform: "node", format: "esm" });
-const { glassChrome, taskTone, toneColor } = (await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.text).toString("base64")}`)) as typeof import("../client/chrome.ts");
+const { glassChrome, ruleLit, RULE_TICKS, taskTone, toneColor } = (await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0]!.text).toString("base64")}`)) as typeof import("../client/chrome.ts");
 
 const LIGHT = {
   surface0: "#eef1f6", surface1: "#ecf0f6", surface2: "#e6eaf1", border: "#d7dbe3",
@@ -28,13 +28,26 @@ test("gradients are spelled per platform — Fabric drops the web property silen
   assert.ok(!("backgroundImage" in ios));
 });
 
-test("a tone adds a corner wash in dark mode only; light mode stays untinted", () => {
-  const plain = glassChrome(LIGHT, "web") as Record<string, unknown>;
-  assert.ok(!String(plain.backgroundImage).includes("radial-gradient"));
-  const lightToned = glassChrome(LIGHT, "web", "ok") as Record<string, unknown>;
-  assert.ok(!String(lightToned.backgroundImage).includes("radial-gradient"));
+test("the quartz grain tile sits on web only, under a veil — Fabric cannot paint url() backgrounds", () => {
+  const web = String((glassChrome(DARK, "web") as Record<string, unknown>).backgroundImage);
+  assert.match(web, /linear-gradient\(rgba\([^)]*\), rgba\([^)]*\)\), url\(data:image\/png;base64,/);
+  const ios = glassChrome(DARK, "ios") as Record<string, unknown>;
+  assert.ok(!String(ios.experimental_backgroundImage).includes("url("));
+});
+
+test("quartz lies flat in the timeline plane: inner catchlight only, no outer rim or shadow", () => {
+  for (const colors of [LIGHT, DARK]) {
+    const layers = String((glassChrome(colors, "web") as Record<string, unknown>).boxShadow)
+      .replace(/rgba\([^)]*\)/g, "color").split(",").map(layer => layer.trim());
+    assert.ok(layers.length > 0 && layers.every(layer => layer.startsWith("inset ")));
+  }
+});
+
+test("only a toned card carries a lamp under the frost", () => {
+  assert.ok(!String((glassChrome(LIGHT, "web") as Record<string, unknown>).backgroundImage).includes("radial-gradient"));
+  assert.ok(!String((glassChrome(DARK, "web", "neutral") as Record<string, unknown>).backgroundImage).includes("radial-gradient"));
   const darkToned = glassChrome(DARK, "ios", "bad") as Record<string, unknown>;
-  assert.match(String(darkToned.experimental_backgroundImage), /^radial-gradient\([^)]*rgba\(239,125,107,/);
+  assert.match(String(darkToned.experimental_backgroundImage), /radial-gradient\([^)]*rgba\(240,113,97,/);
 });
 
 test("taskTone maps states and wait outcomes to the four tones", () => {
@@ -45,4 +58,12 @@ test("taskTone maps states and wait outcomes to the four tones", () => {
   assert.equal(taskTone({ state: "running" }, "timeout"), "run");
   assert.equal(taskTone({ state: "running" }, "interrupted"), "neutral");
   assert.equal(toneColor("neutral", { ...LIGHT, foregroundMuted: "muted", accent: "green" }), "muted");
+});
+
+test("the time rule lights nothing without a clock and fills by two hours", () => {
+  assert.equal(ruleLit(undefined), 0);
+  assert.equal(ruleLit(0), 1);
+  assert.ok(ruleLit(60) < ruleLit(600) && ruleLit(600) < RULE_TICKS);
+  assert.equal(ruleLit(2 * 3600), RULE_TICKS);
+  assert.equal(ruleLit(48 * 3600), RULE_TICKS);
 });

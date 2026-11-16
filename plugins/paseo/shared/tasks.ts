@@ -69,6 +69,13 @@ export const cardDataSchema = z.object({
   pending: z.boolean().optional(),
   waitOutcome: z.enum(["timeout", "interrupted"]).optional(),
   waitedSeconds: z.number().optional(),
+  /** Producer-reported wait window; old cards without it keep the log task rule. */
+  waitTimeoutSeconds: z.number().positive().optional(),
+  waitStartedAt: z.number().optional(),
+  /** Producer clock at the final snapshot: frozen cards stop their clocks here. */
+  snapshotAt: z.number().optional(),
+  /** True while the underlying timeline item is still running (streaming partials). */
+  live: z.boolean().optional(),
 });
 export type MeantimeCardData = z.output<typeof cardDataSchema>;
 
@@ -171,6 +178,16 @@ function waitMetadata(details: Record<string, unknown> | undefined) {
   return { ...(details?.waitAll === true ? { waitAll: true } : {}), ...(pendingCount !== undefined ? { pendingCount } : {}) };
 }
 
+function waitWindow(details: Record<string, unknown> | undefined) {
+  const timeoutMs = typeof details?.timeoutMs === "number" && Number.isFinite(details.timeoutMs) && details.timeoutMs > 0 ? details.timeoutMs : undefined;
+  const startedAt = typeof details?.waitStartedAt === "number" && Number.isFinite(details.waitStartedAt) ? details.waitStartedAt : undefined;
+  return { ...(timeoutMs !== undefined ? { waitTimeoutSeconds: timeoutMs / 1000 } : {}), ...(startedAt !== undefined ? { waitStartedAt: startedAt } : {}) };
+}
+function snapshotClock(details: Record<string, unknown> | undefined) {
+  const at = typeof details?.snapshotAt === "number" && Number.isFinite(details.snapshotAt) ? details.snapshotAt : undefined;
+  return at !== undefined ? { snapshotAt: at } : {};
+}
+
 function meantimeCall(action: string | undefined, input: Record<string, unknown> | undefined): string {
   const ids = Array.isArray(input?.ids) ? input.ids.filter(id => typeof id === "string")
     : typeof input?.id === "string" ? [input.id] : [];
@@ -201,15 +218,15 @@ export function recognizeToolCall(item: ToolCallItemLike): MeantimeCardData | un
       // itself is already expressed by the timeline item's status.
       const observed = raws.map(simplifySnapshot)
         .filter((task): task is TaskSummary => task !== undefined);
-      if (details !== undefined) return { source: "meantime", action, tasks: observed, ...waitMetadata(details) };
+      if (details !== undefined) return { source: "meantime", action, tasks: observed, live: true, ...waitMetadata(details), ...waitWindow(details) };
       // No partial snapshot yet. Current calls use ids (including prefixes);
       // keep id for historical timelines. No ids means wait-all, not an
       // inferred set of tasks from a later client-side snapshot.
       const ids = input?.ids ?? (input?.id !== undefined ? [input.id] : undefined);
-      if (ids === undefined) return { source: "meantime", action, tasks: [] };
+      if (ids === undefined) return { source: "meantime", action, tasks: [], live: true };
       if (!Array.isArray(ids) || ids.length === 0 || ids.length > 32
         || !ids.every(id => typeof id === "string" && /^(?:mt_)?[a-f0-9]{1,8}$/.test(id))) return undefined;
-      return { source: "meantime", action, tasks: [], pending: true };
+      return { source: "meantime", action, tasks: [], pending: true, live: true };
     }
     const output = isRecord(detail.output) ? detail.output : undefined;
     const details = unknownDetails(detail);
@@ -224,7 +241,7 @@ export function recognizeToolCall(item: ToolCallItemLike): MeantimeCardData | un
         tasks = input.ids.map(id => ({ id: id as string, state: "waiting" }));
       }
       return { source: "meantime", action, tasks: projectOutputs(detail, tasks), waitOutcome: "interrupted", ...waitMetadata(details),
-        ...(waitedSeconds !== undefined ? { waitedSeconds } : {}) };
+        ...waitWindow(details), ...snapshotClock(details), ...(waitedSeconds !== undefined ? { waitedSeconds } : {}) };
     }
     if ((item.status === "failed" || output?.isError === true) && !(action === "wait" && simplifySnapshot(details?.task ?? details))) {
       const error = errorSentence(item.error) ?? errorSentence(detail.output) ?? "meantime call failed";
@@ -245,18 +262,21 @@ export function recognizeToolCall(item: ToolCallItemLike): MeantimeCardData | un
       // An empty list is still an answer. Paseo drops unrecognized rows to a
       // raw tool line, so a completed empty list must become a card instead.
       return (action === "list" || action === "wait") && Array.isArray(details.tasks)
-        ? { source: "meantime", action, tasks: [], ...inventory, ...waitMetadata(details), ...(action === "wait" && (details.waitOutcome === "timeout" || details.waitOutcome === "interrupted") ? { waitOutcome: details.waitOutcome } : {}), ...(waitedSeconds !== undefined ? { waitedSeconds } : {}) }
+        ? { source: "meantime", action, tasks: [], ...inventory, ...waitMetadata(details), ...snapshotClock(details),
+          ...(action === "wait" ? waitWindow(details) : {}),
+          ...(action === "wait" && (details.waitOutcome === "timeout" || details.waitOutcome === "interrupted") ? { waitOutcome: details.waitOutcome } : {}), ...(waitedSeconds !== undefined ? { waitedSeconds } : {}) }
         : undefined;
     }
     const waitOutcome = action === "wait" && (details.waitOutcome === "timeout" || details.waitOutcome === "interrupted") ? details.waitOutcome : undefined;
-    return { source: "meantime", ...(action ? { action } : {}), tasks, ...(waitOutcome ? { waitOutcome } : {}), ...(action === "wait" && waitedSeconds !== undefined ? { waitedSeconds } : {}), ...inventory, ...waitMetadata(details) };
+    return { source: "meantime", ...(action ? { action } : {}), tasks, ...(waitOutcome ? { waitOutcome } : {}), ...(action === "wait" && waitedSeconds !== undefined ? { waitedSeconds } : {}),
+      ...(action === "wait" ? waitWindow(details) : {}), ...snapshotClock(details), ...inventory, ...waitMetadata(details) };
   }
 
   // Managed tools now retain their original names; old _mt rows still work.
   const handle = unknownDetails(detail);
   if (handle?.delivery === "background") {
     const task = simplifySnapshot(handle);
-    return task ? { source: "handle", tasks: [task] } : undefined;
+    return task ? { source: "handle", tasks: [task], ...snapshotClock(handle) } : undefined;
   }
 
   if (name === "meantime-completion" && detail.type === "plain_text") {
@@ -296,6 +316,21 @@ export function resolveWaitTask(task: TaskSummary, known: ReadonlyMap<string, Ta
   return found ? { ...task, id: found.id, command: task.command ?? found.command, ...(args ? { args } : {}), tool: task.tool ?? found.tool } : task;
 }
 
+/** How far a card may look: live items tick; frozen snapshots stop at the producer's snapshot clock. */
+export interface TimeHorizon { live?: boolean; snapshotAt?: number }
+/** What the card knows about the wait's own window, straight from producer details. */
+export interface WaitWindow {
+  startedAt?: number;
+  timeoutSeconds?: number;
+  waitedSeconds?: number;
+  outcome?: "timeout" | "interrupted";
+  live?: boolean;
+}
+export function waitWindowOf(data: Pick<MeantimeCardData, "waitStartedAt" | "waitTimeoutSeconds" | "waitedSeconds" | "waitOutcome" | "live">): WaitWindow | undefined {
+  if (data.waitStartedAt === undefined && data.waitTimeoutSeconds === undefined && data.waitedSeconds === undefined && data.waitOutcome === undefined) return undefined;
+  return { startedAt: data.waitStartedAt, timeoutSeconds: data.waitTimeoutSeconds, waitedSeconds: data.waitedSeconds, outcome: data.waitOutcome, live: data.live };
+}
+
 const ACTIVE_STATES = new Set(["running", "cancel_requested", "started", "waiting", "queued"]);
 
 /** Commands and non-shell inputs share one display path. */
@@ -310,6 +345,33 @@ export function previewTasks(tasks: readonly TaskSummary[]): TaskSummary[] {
 
 export function isActiveTask(task: Pick<TaskSummary, "state">): boolean {
   return ACTIVE_STATES.has(task.state);
+}
+
+/** One elapsed clock for the row number and the rule under it: same source, never two. */
+export function taskElapsedSeconds(task: TaskSummary, horizon: TimeHorizon, now?: number): number | undefined {
+  if (task.createdAt === undefined || task.state === "started") return undefined;
+  const end = task.endedAt ?? (isActiveTask(task) ? (horizon.live ? now : horizon.snapshotAt) : undefined);
+  if (end === undefined) return undefined;
+  return Math.max(0, Math.floor((end - task.createdAt) / 1000));
+}
+/** Ticking only while the underlying timeline item is still running. */
+export function taskTicks(task: TaskSummary, horizon: TimeHorizon): boolean {
+  return horizon.live === true && isActiveTask(task) && task.state !== "started" && task.createdAt !== undefined && task.endedAt === undefined;
+}
+/**
+ * Linear wait-window fill for one row: full when the wait timed out with the
+ * task still active; a task that settled mid-wait freezes at its own end.
+ * Undefined when the window is unknown — old cards keep the log task rule.
+ */
+export function waitWindowLit(task: Pick<TaskSummary, "endedAt">, wait: WaitWindow, now?: number, ticks = 32): number | undefined {
+  if (wait.startedAt === undefined || wait.timeoutSeconds === undefined) return undefined;
+  if (wait.outcome === "timeout" && task.endedAt === undefined) return ticks;
+  const waitEnd = wait.waitedSeconds !== undefined ? wait.startedAt + wait.waitedSeconds * 1000 : undefined;
+  const end = task.endedAt !== undefined ? Math.min(task.endedAt, waitEnd ?? Infinity)
+    : waitEnd ?? (wait.live ? now : undefined);
+  if (end === undefined) return undefined;
+  const waited = Math.max(0, end - wait.startedAt) / 1000;
+  return Math.min(ticks, Math.ceil(ticks * Math.min(1, waited / wait.timeoutSeconds)));
 }
 
 export function sortTasks(tasks: TaskSummary[]): TaskSummary[] {

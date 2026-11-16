@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, test } from "node:test";
 import type { ToolCallItemLike } from "../shared/tasks.ts";
-import { OUTPUT_DISPLAY_MAX_CHARS, elapsedSeconds, foldTimeline, outputPreview, recognizeTimelineToolCall, recognizeToolCall, resolveWaitTask, sortTasks } from "../shared/tasks.ts";
+import { OUTPUT_DISPLAY_MAX_CHARS, elapsedSeconds, foldTimeline, outputPreview, recognizeTimelineToolCall, recognizeToolCall, resolveWaitTask, sortTasks, taskElapsedSeconds, taskTicks, waitWindowLit, waitWindowOf } from "../shared/tasks.ts";
 
 const SNAPSHOT = {
   id: "mt_a1b2c3d4",
@@ -453,4 +453,69 @@ test("admitted args survive projection for a compact title and full drawer", () 
     details: { tasks: [{ ...SNAPSHOT, tool: "codemode", command: undefined, args }] },
   }));
   assert.deepEqual(data?.tasks[0]?.args, args);
+});
+
+describe("wait window data", () => {
+  it("streaming waits pass the producer's window through and stay live", () => {
+    const data = recognizeToolCall({
+      type: "tool_call", name: "meantime", status: "running",
+      detail: { type: "unknown", input: { action: "wait", ids: [SNAPSHOT.id] },
+        output: { details: { tasks: [SNAPSHOT], waitStartedAt: 1_700_000_100_000, timeoutMs: 90_000 } } },
+    });
+    assert.equal(data?.live, true);
+    assert.equal(data?.waitStartedAt, 1_700_000_100_000);
+    assert.equal(data?.waitTimeoutSeconds, 90);
+  });
+
+  it("final waits carry the window and the snapshot clock", () => {
+    const done = { ...SNAPSHOT, state: "completed", endedAt: 1_700_000_060_000, exitCode: 0 };
+    const data = recognizeToolCall(unknownItem("meantime", { action: "wait", ids: [SNAPSHOT.id] }, {
+      details: { tasks: [done], waitedMs: 41_000, timeoutMs: 90_000, waitStartedAt: 1_700_000_100_000, snapshotAt: 1_700_000_141_000 },
+    }));
+    assert.equal(data?.waitTimeoutSeconds, 90);
+    assert.equal(data?.waitStartedAt, 1_700_000_100_000);
+    assert.equal(data?.waitedSeconds, 41);
+    assert.equal(data?.snapshotAt, 1_700_000_141_000);
+    assert.equal(data?.live, undefined);
+  });
+
+  it("old waits without the window stay windowless — no invented defaults", () => {
+    const data = recognizeToolCall(unknownItem("meantime", { action: "wait", ids: [SNAPSHOT.id] }, {
+      details: { tasks: [{ ...SNAPSHOT, state: "running" }], waitedMs: 72_000, waitOutcome: "timeout" },
+    }));
+    assert.equal(data?.waitOutcome, "timeout");
+    assert.equal(data?.waitedSeconds, 72);
+    assert.equal(data?.waitTimeoutSeconds, undefined);
+    assert.equal(data?.waitStartedAt, undefined);
+    const window = waitWindowOf(data!);
+    assert.equal(window?.timeoutSeconds, undefined, "rows fall back to the log task rule");
+  });
+
+  it("a zero timeout is no window at all", () => {
+    const data = recognizeToolCall(unknownItem("meantime", { action: "wait", ids: [SNAPSHOT.id] }, {
+      details: { tasks: [{ ...SNAPSHOT, state: "completed", endedAt: 1 }], timeoutMs: 0, waitStartedAt: 1_700_000_100_000 },
+    }));
+    assert.equal(data?.waitTimeoutSeconds, undefined);
+  });
+
+  it("waitWindowLit fills linearly, freezes where a task settled mid-wait, and fills up on timeout", () => {
+    const wait = { startedAt: 1_000_000, timeoutSeconds: 90, waitedSeconds: 60 };
+    assert.equal(waitWindowLit({ endedAt: 1_045_000 }, wait), 16, "froze at 45s of 90s");
+    assert.equal(waitWindowLit({ endedAt: 900_000 }, wait), 0, "ended before the wait started");
+    assert.equal(waitWindowLit({}, wait), 22, "still active at the wait's end: 60s of 90s");
+    assert.equal(waitWindowLit({}, { startedAt: 1_000_000, timeoutSeconds: 90, outcome: "timeout" }), 32);
+    assert.equal(waitWindowLit({}, { startedAt: 1_000_000, timeoutSeconds: 90, live: true }, 1_030_000), 11, "live: 30s of 90s");
+    assert.equal(waitWindowLit({}, { timeoutSeconds: 90 }), undefined, "no start: unknown");
+    assert.equal(waitWindowLit({}, { startedAt: 1_000_000 }), undefined, "no total: unknown");
+  });
+
+  it("frozen snapshots stop at the snapshot clock; only live items tick", () => {
+    const task = { ...SNAPSHOT, state: "running", createdAt: 1_700_000_000_000 };
+    assert.equal(taskElapsedSeconds(task, { live: false, snapshotAt: 1_700_000_090_000 }), 90);
+    assert.equal(taskElapsedSeconds(task, { live: true }, 1_700_000_030_000), 30);
+    assert.equal(taskElapsedSeconds(task, {}), undefined, "no known end, no invented growth");
+    assert.equal(taskTicks(task, { live: true }), true);
+    assert.equal(taskTicks(task, {}), false);
+    assert.equal(taskTicks({ ...task, state: "started" }, { live: true }), false);
+  });
 });

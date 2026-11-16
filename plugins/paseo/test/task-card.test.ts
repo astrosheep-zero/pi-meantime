@@ -41,7 +41,7 @@ const renderLine = module.exports.renderLine!;
 
 test("collapsed inventory previews work while retaining the real hidden count", () => {
   const tasks = Array.from({ length: 5 }, (_, i) => ({ id: `mt_${i}`, state: "running", command: `work${i}`, createdAt: i }));
-  const text = render({ source: "meantime", action: "list", tasks, total: 12, remainingCount: 7 }).replace(/<[^>]*>/g, "");
+  const text = render({ source: "meantime", action: "list", tasks, total: 12, remainingCount: 7 }).replace(/<[^>]*>/g, " ");
   assert.deepEqual([...text.matchAll(/work\d/g)].map(m => m[0]), ["work4", "work3", "work2"]);
   assert.ok(text.includes("+9 more"));
   const finished = render({ source: "meantime", action: "list", tasks: [
@@ -49,7 +49,7 @@ test("collapsed inventory previews work while retaining the real hidden count", 
     { id: "mt_22222222", state: "failed", command: "recent", endedAt: 20 },
   ] });
   assert.match(finished, /recent/);
-  assert.match(finished, /\+1 more/);
+  assert.match(finished, /\+1\b/);
 });
 test("wait-all retains its observed count and target rows together", () => {
   const html = render({ source: "meantime", action: "wait", waitAll: true, pendingCount: 2,
@@ -76,15 +76,18 @@ test("wait-all shows the supplied task count and an empty list remains an answer
   assert.match(empty, / list/);
   assert.match(empty, /no tasks/);
 });
-test("collapsed lists summarize all outcome groups including inactive and single-task pages", () => {
+test("collapsed lists summarize active and total counts including inactive and single-task pages", () => {
   const tasks = [
     { id: "mt_11111111", state: "queued" }, { id: "mt_22222222", state: "waiting" },
     { id: "mt_33333333", state: "completed" }, { id: "mt_44444444", state: "failed" },
     { id: "mt_55555555", state: "cancelled" },
   ];
   const html = render({ source: "meantime", action: "list", tasks });
-  for (const text of ["2 active", "1 ✓", "1 ✕", "1 other"]) assert.ok(html.includes(text));
-  assert.match(render({ source: "meantime", action: "list", tasks: [tasks[2]] }), /1 ✓/);
+  // Counts, not wording: the label text is copy and stays free to change.
+  const text = html.replace(/<[^>]*>/g, " ");
+  for (const n of [2, 5]) assert.match(text, new RegExp(`\\b${n} \\S`));
+  const single = render({ source: "meantime", action: "list", tasks: [tasks[2]] }).replace(/<[^>]*>/g, " ");
+  for (const n of [0, 1]) assert.match(single, new RegExp(`\\b${n} \\S`));
 });
 test("opened list rows expose task details and remaining count", () => {
   const html = renderList({ source: "meantime", action: "list", tasks: [
@@ -105,17 +108,20 @@ test("task output selects final result, then tail, then progress", () => {
     assert.match(renderLine({ id: "mt_deadbeef", state: "running", ...fields }), /chosen/);
   }
 });
-test("wait outcomes annotate active siblings while settled results retain their outcome", () => {
-  for (const outcome of ["timeout", "interrupted"]) {
-    const html = render({ source: "meantime", action: "wait", waitOutcome: outcome, waitedSeconds: 72, tasks: [
-      { id: "mt_11111111", state: "completed", command: "echo done", createdAt: 0, endedAt: 3000 },
-      { id: "mt_22222222", state: "running", command: "npm watch" },
-    ] });
-    assert.match(html, new RegExp(`>${outcome}<`));
-    assert.match(html, /waited /);
-    assert.match(html, /1:12/);
-    assert.match(html, /0:03/);
-  }
+test("wait cards speak for the wait: one row alone, a lampless title over batches", () => {
+  const running = { id: "mt_22222222", state: "running", command: "npm watch", createdAt: 0 };
+  const strip = (html: string) => html.replace(/<[^>]*>/g, "");
+  assert.match(strip(render({ source: "meantime", action: "wait", waitOutcome: "timeout", waitedSeconds: 90, tasks: [running] })), /still running/);
+  const stopped = strip(render({ source: "meantime", action: "wait", waitOutcome: "interrupted", waitedSeconds: 45, tasks: [running] }));
+  assert.match(stopped, /stopped · 0:45/);
+  assert.doesNotMatch(stopped, /meantime wait|waited/);
+  const done = strip(render({ source: "meantime", action: "wait", waitStartedAt: 0, waitTimeoutSeconds: 90, waitedSeconds: 3, tasks: [{ ...running, state: "completed", endedAt: 3000 }] }));
+  assert.match(done, /✓/);
+  assert.doesNotMatch(done, /0:03/, "the task's own time lives in the drawer");
+  const batch = strip(render({ source: "meantime", action: "wait", waitOutcome: "interrupted", waitedSeconds: 72, tasks: [
+    { id: "mt_11111111", state: "completed", command: "echo done", createdAt: 0, endedAt: 3000 }, running] }));
+  assert.match(batch, /meantime wait/);
+  assert.match(batch, /stopped · 1:12/);
 });
 test("actual call errors remain readable call-error cards", () => {
   assert.match(render({ source: "meantime", tasks: [], call: "meantime cancel", error: "cancel requires ids" }), /cancel requires ids/);

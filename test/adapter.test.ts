@@ -322,12 +322,18 @@ test('wait previews show native single and batch bodies, while handle cards reta
       const preview = make(resolve('meantime', () => undefined)!);
       preview.updateResult({ ...outcome.result, isError: outcome.isError });
       const collapsed = stripTerminalSequences(preview.render(200).map(line => line.trimEnd()).join('\n'));
-      assert.match(collapsed, /✓ mcp__preview  \d+s/, 'wait results open with a glyph header');
+      if (args.ids.length === 1) assert.match(collapsed, /◉ mcp__preview *$/m, 'a single settled wait row keeps only its result');
+      else {
+        assert.match(collapsed, /^ *0s *\n( *[┿━┼─]+ *\n)? *◉/m, 'a batch wait carries at most one rule, under its title');
+        assert.equal(collapsed.match(/◉ mcp__preview {2}0s *$/gm)?.length, 2, 'batch rows show their own durations without rules');
+      }
+      assert.doesNotMatch(collapsed, /waited/, 'a returned wait does not say waited');
       assert.doesNotMatch(collapsed, /Meantime mt_/, 'the machine receipt line is not duplicated under the header');
-      assert.match(collapsed, /BODY_1\b/);
-      assert.doesNotMatch(collapsed, /BODY_25\b/);
+      assert.doesNotMatch(collapsed, /BODY_1\b/, 'collapsed wait rows stay two lines; output stays behind expand');
       preview.setExpanded(true);
-      assert.match(stripTerminalSequences(preview.render(200).join('\n')), /BODY_25\b/);
+      const expanded = stripTerminalSequences(preview.render(200).join('\n'));
+      assert.match(expanded, /BODY_1\b/);
+      assert.match(expanded, /BODY_25\b/);
     }
     assert.equal(TaskRuntime.liveProducerCount(), 0);
   } finally { await h.close(); }
@@ -354,7 +360,7 @@ test('wait keeps every JSON-valid native details value behind one control envelo
       assert.equal(Object.hasOwn(details, 'usage'), false);
       const card = renderTaskResult(wait.result, { expanded: false }, theme, { args: { action: 'wait' } }, false)
         .render(200).map(line => line.trimEnd()).join('\n');
-      assert.match(card, new RegExp(`✓ mcp__t__shape shape: ${shape}  \\d+s`), `${shape}: the renderer reads admitted args and control details`);
+      assert.match(card, new RegExp(`◉ mcp__t__shape shape: ${shape}$`, 'm'), `${shape}: the renderer reads admitted args and control details`);
       assert.doesNotMatch(card, /job-7|NATIVE_DETAIL|kept/, `${shape}: native details are not control metadata`);
     }
   } finally { for (const gate of gates.values()) gate.resolve(ok().result); await h.close(); }
@@ -584,12 +590,17 @@ test('short management receipts retain structured data and cancellation semantic
     assert.equal(data.tasks[0]!.id, task.id);
     assert.deepEqual(data, JSON.parse(JSON.stringify(page.result.details)));
     assert.match(text(page.result), new RegExp(`^${task.id} · running · \\d+s — mcp__t__receipt$`));
+    // details root also carries the wait-window clock; structuredContent.task stays a pure snapshot.
+    const windowFree = (details: unknown) => {
+      const { waitStartedAt: _s, timeoutMs: _t, waitedMs: _w, snapshotAt: _a, ...task } = details as Record<string, unknown>;
+      return task;
+    };
     const status = await h.pi.call('meantime', { action: 'wait', timeout: 0, ids: [task.id ]});
-    assert.deepEqual(status.result.structuredContent, { task: JSON.parse(JSON.stringify(status.result.details)), result_available: false });
+    assert.deepEqual(status.result.structuredContent, { task: JSON.parse(JSON.stringify(windowFree(status.result.details))), result_available: false });
     assert.ok(!text(status.result).includes('{'));
     const cancelled = await h.pi.call('meantime', { action: 'cancel', ids: [task.id ]});
     assert.match(text(cancelled.result), /cancel_requested/);
-    assert.deepEqual(cancelled.result.structuredContent, { task: JSON.parse(JSON.stringify(cancelled.result.details)), result_available: false });
+    assert.deepEqual(cancelled.result.structuredContent, { task: JSON.parse(JSON.stringify(windowFree(cancelled.result.details))), result_available: false });
     const missing = await h.pi.call('meantime', { action: 'wait', timeout: 0, ids: ['missing' ]});
     assert.equal(missing.isError, true);
     assert.match(text(missing.result), /No task with that id in this session/);

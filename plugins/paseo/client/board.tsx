@@ -70,7 +70,7 @@ export function MeantimeBoard({ agentId, theme, layout }: PluginAgentPanelProps)
       <StatusRule colors={colors} />
       <Text style={{ ...typeStyle(layout.platform, "body"), color: secondaryColor(colors) }}>{error}</Text>
     </TintedCard> : null}
-    {tasks ? <ListCard colors={colors} layout={layout} data={{ source: "meantime", action: "list", tasks: [...tasks], total: tasks.length, remainingCount: 0 }}
+    {tasks ? <ListCard colors={colors} layout={layout} data={{ source: "meantime", action: "list", tasks: [...tasks], total: tasks.length, remainingCount: 0, live: true }}
       hint="Ask the agent to cancel a task." /> : null}
   </ScrollView>;
 }

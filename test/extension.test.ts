@@ -52,6 +52,7 @@ test('meantime wait streams an immediate partial snapshot of its targets', async
       .find(details => Array.isArray(details?.tasks))!;
     assert.ok(Array.isArray(partial.tasks), 'the partial update carries task snapshots');
     assert.equal(typeof partial.waitStartedAt, 'number');
+    assert.equal((partial as { timeoutMs?: number }).timeoutMs, 2000, 'partials carry the real wait window');
     const preview = partial.tasks![0]!;
     assert.equal(preview.id, task.id);
     assert.equal(preview.tool, 'bash');
@@ -129,8 +130,10 @@ for (const ending of ['completion', 'timeout', 'abort', 'any', 'all', 'cancel', 
         assert.deepEqual(page.pending.map(task => task.id), [ids[1]]);
         assert.equal(producers[1]!.signal.aborted, false);
       } else if (ending === 'timeout') {
-        const details = outcome.result.details as Snapshot & { waitOutcome: string; waitedMs: number };
+        const details = outcome.result.details as Snapshot & { waitOutcome: string; waitedMs: number; timeoutMs: number; waitStartedAt: number; snapshotAt: number };
         assert.equal(details.state, 'running'); assert.equal(details.waitOutcome, 'timeout'); assert.ok(details.waitedMs >= 0);
+        assert.ok(details.timeoutMs > 0 && typeof details.waitStartedAt === 'number' && typeof details.snapshotAt === 'number',
+          'final wait details carry the real window: total, start and snapshot clock');
       } else if (ending === 'abort') {
         const details = outcome.result.details as { waitOutcome: string; waitedMs: number; tasks: Snapshot[] };
         assert.equal(details.waitOutcome, 'interrupted'); assert.ok(details.waitedMs >= 0); assert.equal(details.tasks[0]!.id, first.id);

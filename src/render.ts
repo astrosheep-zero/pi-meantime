@@ -2,7 +2,6 @@ import { Box, Text, stripTerminalSequences, truncateToWidth, visibleWidth } from
 import { keyHint } from '@earendil-works/pi-coding-agent';
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './schema.ts';
-import { truncateUtf8 } from './store.ts';
 
 export interface TaskDisplay {
   id: string; tool: string; state: string; command?: string; args?: Record<string, unknown>;
@@ -13,10 +12,10 @@ export interface TaskDisplay {
 export type RenderTheme = Pick<Theme, 'fg' | 'bg' | 'bold'>;
 interface ResultLike { content: { type: string; text?: string }[] }
 interface RenderOptions { expanded?: boolean; isPartial?: boolean; outputPad?: number }
-interface WaitDisplay { waitOutcome?: unknown; waitedMs?: unknown }
+interface WaitDisplay { waitOutcome?: unknown; waitedMs?: unknown; timeoutMs?: unknown; waitStartedAt?: unknown }
 const GLYPHS: Record<string, [glyph: string, color: ThemeColor]> = {
   running: ['●', 'warning'], waiting: ['●', 'warning'], queued: ['●', 'warning'], started: ['●', 'warning'], cancel_requested: ['●', 'warning'],
-  completed: ['✓', 'success'], failed: ['✕', 'error'], cancelled: ['⊘', 'dim'], outcome_unknown: ['?', 'dim'],
+  completed: ['◉', 'success'], failed: ['✕', 'error'], cancelled: ['⊘', 'dim'], outcome_unknown: ['?', 'dim'],
 };
 export function stateGlyph(theme: RenderTheme, state: string): string {
   const [glyph, color] = GLYPHS[state] ?? ['?', 'dim'];
@@ -32,9 +31,14 @@ export function formatDuration(seconds: number): string {
     : `${Math.floor(seconds / 3600)}h${String(Math.floor(seconds / 60) % 60).padStart(2, '0')}m`;
 }
 function active(task: TaskDisplay): boolean { return ['running', 'waiting', 'queued', 'started', 'cancel_requested'].includes(task.state); }
-export function elapsedText(task: TaskDisplay): string {
-  if (task.createdAt === undefined || (!active(task) && task.endedAt === undefined)) return '';
-  return formatDuration(((task.endedAt ?? Date.now()) - task.createdAt) / 1000);
+function failedTask(task: TaskDisplay): boolean { return task.state === 'failed' || Boolean(task.exitCode); }
+function elapsedSecondsOf(task: TaskDisplay, now: number): number | undefined {
+  if (task.createdAt === undefined || (!active(task) && task.endedAt === undefined)) return undefined;
+  return Math.max(0, ((task.endedAt ?? now) - task.createdAt) / 1000);
+}
+export function elapsedText(task: TaskDisplay, now = Date.now()): string {
+  const seconds = elapsedSecondsOf(task, now);
+  return seconds === undefined ? '' : formatDuration(seconds);
 }
 /** Commands and non-shell inputs share one display path; args.code is the script itself. */
 export function taskCommand(task: TaskDisplay): string | undefined {
@@ -45,45 +49,160 @@ export function previewTasks(tasks: TaskDisplay[]): TaskDisplay[] {
   const live = tasks.filter(active).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
   return live.length ? live.slice(0, 3) : [...tasks].sort((a, b) => (b.endedAt ?? b.createdAt ?? 0) - (a.endedAt ?? a.createdAt ?? 0)).slice(0, 1);
 }
-export function taskLine(task: TaskDisplay, theme: RenderTheme, width = 100, wait: WaitDisplay = {}): string {
+
+/** Ticks on a task row's time rule; 8-tick majors. Same 32 as the Paseo card rule. */
+export const RULE_TICKS = 32;
+/** Logarithmic task-duration fill, identical to the Paseo card rule: a minute reads, ten minutes reach half, two hours fill. */
+export function ruleLit(seconds: number | undefined, ticks = RULE_TICKS): number {
+  if (seconds === undefined) return 0;
+  return Math.min(ticks, Math.max(1, Math.ceil(ticks * Math.log1p(seconds / 60) / Math.log1p(120))));
+}
+function ruleCells(lit: number, cells: number): [on: string, off: string] {
+  let on = '', off = '';
+  for (let index = 0; index < cells; index++) {
+    const major = index % 8 === 0;
+    if (index < lit) on += major ? '┿' : '━';
+    else off += major ? '┼' : '─';
+  }
+  return [on, off];
+}
+/** Whole seconds this wait has burned: waitedMs on final results, the real start clock on live partials. */
+function waitSeconds(wait: WaitDisplay): { waited?: number; timeout?: number; outcome?: 'timeout' | 'interrupted' } {
+  const timeout = typeof wait.timeoutMs === 'number' && Number.isFinite(wait.timeoutMs) && wait.timeoutMs > 0 ? wait.timeoutMs / 1000 : undefined;
+  const waited = typeof wait.waitedMs === 'number' && Number.isFinite(wait.waitedMs) ? Math.max(0, wait.waitedMs / 1000)
+    : wait.waitOutcome === undefined && typeof wait.waitStartedAt === 'number' && Number.isFinite(wait.waitStartedAt)
+      ? Math.max(0, (Date.now() - wait.waitStartedAt) / 1000) : undefined;
+  const outcome = wait.waitOutcome === 'timeout' || wait.waitOutcome === 'interrupted' ? wait.waitOutcome : undefined;
+  return { waited, timeout, outcome };
+}
+/**
+ * What the wait itself says, same words as the Paseo card: a live countdown,
+ * `still running` past the timeout, `stopped · t` when interrupted, the time it
+ * took once it returned. Empty when the window is unknown.
+ */
+function waitStatus(wait: WaitDisplay, theme: RenderTheme, now: number): string {
+  const { waited, timeout, outcome } = waitSeconds(wait);
+  if (outcome === 'interrupted') return theme.fg('dim', `stopped${waited !== undefined ? ` · ${formatDuration(waited)}` : ''}`);
+  if (outcome === 'timeout') return theme.fg('warning', 'still running');
+  const start = typeof wait.waitStartedAt === 'number' && Number.isFinite(wait.waitStartedAt) ? wait.waitStartedAt : undefined;
+  if (typeof wait.waitedMs !== 'number') return timeout !== undefined && start !== undefined
+    ? theme.fg('dim', `${formatDuration(Math.ceil(Math.max(0, timeout - Math.floor((now - start) / 1000))))} left`) : '';
+  return waited !== undefined ? theme.fg('dim', formatDuration(waited)) : '';
+}
+/**
+ * Linear wait-window fill for one row: full at timeout; a task that settled
+ * mid-wait freezes at its own end. Undefined when the window is unknown —
+ * old cards fall back to the logarithmic task rule.
+ */
+function waitRuleLit(task: TaskDisplay, wait: WaitDisplay, cells: number, now: number): number | undefined {
+  const { timeout, outcome } = waitSeconds(wait);
+  const start = typeof wait.waitStartedAt === 'number' && Number.isFinite(wait.waitStartedAt) ? wait.waitStartedAt : undefined;
+  if (timeout === undefined || start === undefined) return undefined;
+  if (outcome === 'timeout' && task.endedAt === undefined) return cells;
+  const waitEnd = typeof wait.waitedMs === 'number' && Number.isFinite(wait.waitedMs) ? start + wait.waitedMs : undefined;
+  const end = task.endedAt !== undefined ? Math.min(task.endedAt, waitEnd ?? Infinity)
+    : waitEnd ?? (wait.waitOutcome === undefined ? now : undefined);
+  if (end === undefined) return undefined;
+  const waited = Math.max(0, end - start) / 1000;
+  return Math.min(cells, Math.ceil(cells * Math.min(1, waited / timeout)));
+}
+function ruleColor(task: TaskDisplay): ThemeColor {
+  return active(task) ? 'warning' : task.state === 'completed' ? 'success' : 'dim';
+}
+/** The rule under a task row: wait-window progress on wait cards, task duration elsewhere. */
+function ruleLine(task: TaskDisplay, theme: RenderTheme, width: number, now: number, wait?: WaitDisplay): string {
+  const cells = Math.max(0, Math.min(RULE_TICKS, width - 2));
+  if (cells < 8) return '';
+  const windowLit = wait !== undefined ? waitRuleLit(task, wait, cells, now) : undefined;
+  // Already done when the wait began: the wait took no time, and an empty rule reads as broken.
+  if (windowLit === 0 && !active(task)) return '';
+  const [on, off] = ruleCells(windowLit ?? ruleLit(elapsedSecondsOf(task, now), cells), cells);
+  return `  ${theme.fg(ruleColor(task), on)}${theme.fg('dim', off)}`;
+}
+/** A batch wait's one rule, under its title: the window alone, coloured by how the wait stands. */
+function waitRule(wait: WaitDisplay, theme: RenderTheme, width: number, now: number): string {
+  const cells = Math.max(0, Math.min(RULE_TICKS, width - 2));
+  const lit = cells < 8 ? undefined : waitRuleLit({ id: '', tool: '', state: 'running' }, wait, cells, now);
+  // A settled wait that took no time has nothing to measure; an empty rule reads as broken.
+  if (lit === undefined || (lit === 0 && typeof wait.waitedMs === 'number')) return '';
+  const color: ThemeColor = wait.waitOutcome === 'interrupted' ? 'dim' : wait.waitOutcome === 'timeout' || typeof wait.waitedMs !== 'number' ? 'warning' : 'success';
+  const [on, off] = ruleCells(lit, cells);
+  return `  ${theme.fg(color, on)}${theme.fg('dim', off)}`;
+}
+/**
+ * One task row. On wait cards the number belongs to the wait: `status` is the
+ * wait's own word for a lone active task, `''` keeps only the result, and the
+ * task's run time moves into the expanded footer.
+ */
+export function taskLine(task: TaskDisplay, theme: RenderTheme, width = 100, now = Date.now(), status?: string): string {
   const state = task.state === 'cancel_requested' ? 'cancelling' : ['running', 'completed', 'failed'].includes(task.state) ? ''
     : ['waiting', 'queued', 'started', 'cancelled'].includes(task.state) ? task.state : 'unknown';
-  const outcome = active(task) && (wait.waitOutcome === 'timeout' || wait.waitOutcome === 'interrupted') ? [wait.waitOutcome,
-    typeof wait.waitedMs === 'number' ? `waited ${formatDuration(wait.waitedMs / 1000)}` : ''] : [];
-  const facts = [state, task.exitCode !== undefined && task.exitCode !== 0 ? `exit ${task.exitCode}` : '', elapsedText(task), ...outcome].filter(Boolean).join(' · ');
-  const suffix = facts ? `  ${facts}` : '';
+  const facts = [state, task.exitCode !== undefined && task.exitCode !== 0 ? `exit ${task.exitCode}` : '', status === undefined ? elapsedText(task, now) : ''].filter(Boolean).join(' · ');
+  const tail = status && active(task) && !state ? status : '';
+  const suffix = facts || tail ? `  ${theme.fg('dim', facts)}${facts && tail ? theme.fg('dim', ' · ') : ''}${tail}` : '';
   const parts = clean(taskCommand(task) ?? '').split('\n');
   const title = [task.command === undefined ? task.tool : '', parts[0]!.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' ');
   const hint = parts.length > 1 ? ` +${parts.length - 1} line${parts.length === 2 ? "" : "s"}` : '';
   const head = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*\S+/.exec(title)?.[0] ?? '';
   const command = truncateToWidth(theme.bold(head) + title.slice(head.length), Math.max(1, width - visibleWidth(suffix + hint) - 2), theme.fg('dim', '…')) + theme.fg('dim', hint);
-  return truncateToWidth(`${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} ${command}${theme.fg('dim', suffix)}`, width, '…');
+  return truncateToWidth(`${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} ${command}${suffix}`, width, '…');
 }
-export function commandBlock(task: TaskDisplay, theme: RenderTheme, width: number, wait: WaitDisplay = {}): string[] {
+/** Collapsed task row: the title line, then its rule — or the last error lines when failed. */
+function collapsedRows(task: TaskDisplay, theme: RenderTheme, width: number, now: number, output?: string, wait?: WaitDisplay, status?: string, rule = true): string[] {
+  const lines = [taskLine(task, theme, width, now, status)];
+  if (failedTask(task)) {
+    lines.push(...tailLines(output ?? task.output ?? task.outputTail ?? task.progress ?? '').slice(-2)
+      .map(line => theme.fg('toolOutput', `  ${truncateToWidth(line, Math.max(1, width - 2), theme.fg('dim', '…'))}`)));
+    return lines;
+  }
+  const line = rule ? ruleLine(task, theme, width, now, wait) : '';
+  if (line) lines.push(line);
+  return lines;
+}
+export function commandBlock(task: TaskDisplay, theme: RenderTheme, width: number): string[] {
   const raw = taskCommand(task);
-  if (raw === undefined || (!task.args && !clean(raw).includes('\n') && !stripTerminalSequences(taskLine(task, theme, width, wait)).includes('…'))) return [];
+  if (raw === undefined || (!task.args && !clean(raw).includes('\n') && !stripTerminalSequences(taskLine(task, theme, width)).includes('…'))) return [];
   return clean(raw).split('\n').map(line => theme.fg('toolOutput', `  ${line}`));
 }
 function tailLines(tail: string): string[] { return clean(tail).trimEnd().split('\n').filter(line => line.trim().length > 0); }
-function footer(task: TaskDisplay): string {
+function footer(task: TaskDisplay, now: number, wait?: WaitDisplay): string {
   const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour12: false });
-  return [task.id, task.createdAt === undefined ? '' : task.endedAt === undefined ? `started ${clock(task.createdAt)}` : `${clock(task.createdAt)} → ${clock(task.endedAt)}`,
-    task.outputPath, task.recovered ? 'recovered' : '', task.isError && task.state !== 'failed' ? 'error reported' : '', task.notificationError ?? (task.notification === 'failed' ? 'notification failed' : '')].filter(Boolean).join(' · ');
+  const range = task.createdAt === undefined ? '' : task.endedAt !== undefined ? `${clock(task.createdAt)} → ${clock(task.endedAt)}`
+    : active(task) ? `${clock(task.createdAt)} → ${clock(now)}` : `started ${clock(task.createdAt)}`;
+  const { timeout } = waitSeconds(wait ?? {}), ran = wait !== undefined ? elapsedText(task, now) : '';
+  return [task.id, range, ran ? `ran ${ran}` : '', task.outputPath, task.recovered ? 'recovered' : '', task.isError && task.state !== 'failed' ? 'error reported' : '',
+    task.notificationError ?? (task.notification === 'failed' ? 'notification failed' : ''), task.state === 'cancel_requested' ? 'cancel requested' : '',
+    timeout !== undefined ? `timeout ${formatDuration(timeout)}` : ''].filter(Boolean).join(' · ');
 }
-function detailBlock(task: TaskDisplay, theme: RenderTheme, width: number, output = '', wait: WaitDisplay = {}): string[] {
-  return [taskLine(task, theme, width, wait), ...commandBlock(task, theme, width, wait),
+function detailBlock(task: TaskDisplay, theme: RenderTheme, width: number, output = '', wait?: WaitDisplay, now = Date.now(), status?: string, withRule = true): string[] {
+  const rule = failedTask(task) || !withRule ? '' : ruleLine(task, theme, width, now, wait);
+  return [taskLine(task, theme, width, now, status), ...(rule ? [rule] : []),
+    ...commandBlock(task, theme, width),
     ...tailLines(output).slice(-40).map(line => theme.fg('toolOutput', `  ${line}`)),
-    ...(task.state === 'cancel_requested' ? [theme.fg('warning', '  cancel requested; outcome not settled yet')] : []),
-    theme.fg('dim', `  ${footer(task)}`)];
+    theme.fg('dim', `  ${footer(task, now, wait)}`)];
 }
 export function panelDetails(task: TaskDisplay, theme: RenderTheme, width: number, output: string): string[] {
   return detailBlock(task, theme, width, output).slice(1);
 }
 export function listHeading(tasks: TaskDisplay[], theme: RenderTheme): string {
-  const groups = [[tasks.filter(active).length, 'active'], [tasks.filter(t => !active(t) && t.state === 'completed' && !t.exitCode).length, '✓'],
-    [tasks.filter(t => !active(t) && (t.state === 'failed' || Boolean(t.exitCode))).length, '✕'],
-    [tasks.filter(t => !active(t) && t.state !== 'completed' && t.state !== 'failed' && !t.exitCode).length, 'other']];
-  return `${theme.bold('meantime')} list${theme.fg('dim', groups.filter(([n]) => n).map(([n, label]) => ` · ${n} ${label}`).join(''))}`;
+  const groups: [count: number, glyph: string, color: ThemeColor][] = [
+    [tasks.filter(task => !active(task) && task.state === 'completed' && !task.exitCode).length, '◉', 'success'],
+    [tasks.filter(task => !active(task) && failedTask(task)).length, '✕', 'error'],
+    [tasks.filter(active).length, '●', 'warning'],
+    [tasks.filter(task => !active(task) && task.state !== 'completed' && !failedTask(task)).length, '⊘', 'dim'],
+  ];
+  const counts = groups.filter(([count]) => count > 0).map(([count, glyph, color]) => `${theme.fg(color, glyph)} ${theme.fg('dim', `${count}`)}`);
+  return `${theme.bold('meantime')} list${counts.length ? ` ${counts.join(theme.fg('dim', ' · '))}` : ''}`;
+}
+/**
+ * Batch waits keep a title line under the call line; it names only what the
+ * call line cannot: `all`, the pending count and the wait's own status.
+ */
+function waitTitle(details: Record<string, unknown>, theme: RenderTheme, now: number): string {
+  const waitAll = details.waitAll === true;
+  const pending = typeof details.pendingCount === 'number' && Number.isSafeInteger(details.pendingCount) && details.pendingCount > 0 ? details.pendingCount : undefined;
+  return [waitAll ? 'wait all' : '', waitAll && pending !== undefined ? theme.fg('dim', `${pending} pending`) : '', waitStatus(details, theme, now)]
+    .filter(Boolean).join(theme.fg('dim', ' · '));
 }
 /** Rows are measured at the real available width; expanded blocks alone wrap. */
 function textAtWidth(build: (width: number) => string): Text {
@@ -96,11 +215,14 @@ export function renderCompletion(message: { details?: unknown }, options: Render
   const tasks = (Array.isArray(details?.tasks) ? details.tasks : []).filter(isRecord) as unknown as TaskDisplay[];
   if (!tasks.length) return undefined;
   const box = new Box(0, 1, text => theme.bg('customMessageBg', text));
-  box.addChild(textAtWidth(width => tasks.map(task => {
-    const tail = typeof task.outputTail === 'string' ? task.outputTail : '';
-    return options.expanded ? detailBlock(task, theme, width, tail).join('\n') : [taskLine(task, theme, width),
-      ...(tasks.length === 1 ? tailLines(tail).slice(-2).map(line => theme.fg('toolOutput', `  ${truncateUtf8(line, 200)}`)) : [])].join('\n');
-  }).join(options.expanded ? '\n\n' : '\n')));
+  box.addChild(textAtWidth(width => {
+    const now = Date.now();
+    return tasks.map(task => {
+      const tail = typeof task.outputTail === 'string' ? task.outputTail : '';
+      return options.expanded ? detailBlock(task, theme, width, tail, undefined, now).join('\n')
+        : collapsedRows(task, theme, width, now, tail).join('\n');
+    }).join(options.expanded ? '\n\n' : '\n');
+  }));
   return box;
 }
 function resultTasks(details: unknown): { tasks: TaskDisplay[]; page: boolean } {
@@ -117,36 +239,41 @@ export function renderTaskResult(result: ResultLike & { details?: unknown }, opt
   const details = isRecord(result.details) ? result.details : undefined;
   const { tasks, page } = resultTasks(details);
   return textAtWidth(width => {
+    // Final results are snapshots: freeze active tasks at the producer's clock
+    // instead of letting them grow on every later re-render.
+    const now = !options.isPartial && typeof details?.snapshotAt === 'number' && Number.isFinite(details.snapshotAt) ? details.snapshotAt : Date.now();
     if (isHandle && tasks[0]) {
       const task = tasks[0];
-      return `\n${options.expanded ? detailBlock(task, theme, width).join('\n')
+      return `\n${options.expanded ? detailBlock(task, theme, width, undefined, undefined, now).join('\n')
         : `${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} ${theme.fg('dim', `${task.state === 'running' ? 'running in background' : 'background'}${detachReasonSuffix(task.detachReason, autoDetachMs)}`)}`}`;
     }
     const isWait = isRecord(context.args) && context.args.action === 'wait', lines: string[] = [];
     if (isRecord(context.args) && context.args.action === 'list' && Array.isArray(details?.tasks) && !tasks.length) {
       lines.push(listHeading([], theme), theme.fg('dim', 'no tasks'));
     }
-    if (isWait && (details?.waitAll === true || (!tasks.length && Array.isArray(details?.tasks)))) {
-      const pending = details?.pendingCount;
-      const known = typeof pending === 'number' && Number.isSafeInteger(pending) && pending >= 0;
-      lines.push(`${theme.bold('meantime')} wait all${known && pending > 0 ? theme.fg('dim', ` · ${pending} pending`) : ''}`);
-      if (known && pending === 0) lines.push(theme.fg('dim', 'no pending tasks'));
+    // One waited task is one row: the wait speaks on its right. Batches keep a title line.
+    const solo = isWait && details !== undefined && details.waitAll !== true && tasks.length === 1;
+    // An unknown window leaves a lone row its own clock. Batch rows are plain task rows:
+    // the title carries the wait's status and its one rule.
+    const status = solo ? waitStatus(details, theme, now) || undefined : undefined;
+    const rowWait = solo ? details : undefined, rowRule = !(isWait && !solo);
+    if (isWait && details && !solo) {
+      const title = waitTitle(details, theme, now), rule = waitRule(details, theme, width, now);
+      if (title) lines.push(title);
+      if (rule) lines.push(rule);
+      if ((details.waitAll === true || (!tasks.length && Array.isArray(details.tasks))) && details.pendingCount === 0) lines.push(theme.fg('dim', 'no pending tasks'));
     }
     if (tasks.length && (isWait || page)) {
       const isCancel = isRecord(context.args) && context.args.action === 'cancel';
       const isList = !isWait && !isCancel;
       const shown = isList && !options.expanded ? previewTasks(tasks) : tasks;
       if (isList) lines.push(listHeading(tasks, theme) + theme.fg('dim', options.expanded ? ' ▴' : ' ▾'));
-      if (options.expanded) lines.push(tasks.map(task => detailBlock(task, theme, width,
-        isWait ? options.isPartial ? task.outputTail ?? task.progress : task.output : task.outputTail, isWait ? details : undefined).join('\n')).join('\n\n'));
-      else {
-        lines.push(...shown.map(task => taskLine(task, theme, width, isWait ? details : undefined)));
-        if (isWait) {
-          const body = tasks.flatMap(task => tailLines(options.isPartial ? task.outputTail ?? task.progress ?? '' : task.output ?? ''));
-          const shown = options.isPartial ? body.slice(-5) : body.slice(0, 10);
-          if (shown.length) lines.push('', ...shown.map(line => theme.fg('toolOutput', line)));
-          if (body.length > shown.length && !options.isPartial) lines.push(theme.fg('dim', `… ${body.length - shown.length} more lines, ${keyHint('app.tools.expand', 'to expand')}`));
-        }
+      if (options.expanded && !isList) {
+        lines.push(tasks.map(task => detailBlock(task, theme, width,
+          isWait ? options.isPartial ? task.outputTail ?? task.progress : task.output : task.outputTail, rowWait, now, status, rowRule).join('\n')).join('\n\n'));
+      } else {
+        lines.push(...shown.map(task => collapsedRows(task, theme, width, now,
+          isWait && !options.expanded ? options.isPartial ? task.outputTail ?? task.progress : task.output : undefined, rowWait, status, rowRule).join('\n')));
       }
       if (isList) {
         const hidden = typeof details?.remainingCount === 'number' ? details.remainingCount : 0;

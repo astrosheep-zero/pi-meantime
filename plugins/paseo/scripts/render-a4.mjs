@@ -18,7 +18,7 @@ import {MeantimeTaskCard} from './client/task-card.tsx';
 import {MeantimeBoard} from './client/board.tsx';
 const layout={compact:true,platform:'web'};
 const tasks=[
- {id:'mt_9cec1234',tool:'bash',state:'running',command:'npm test -- --watch',createdAt:1000},
+ {id:'mt_9cec1234',tool:'bash',state:'running',command:'npm test -- --watch',createdAt:1000,endedAt:19000},
  {id:'mt_a1b21234',tool:'bash',state:'completed',command:'sleep 45 && echo done',createdAt:1000,endedAt:46000,exitCode:0},
  {id:'mt_dead1234',tool:'web_fetch',state:'failed',command:'curl https://api.example.com/v2/endpoint',createdAt:1000,endedAt:4000,exitCode:1},
  {id:'mt_beef1234',state:'started',command:'sleep 60'},
@@ -47,8 +47,9 @@ await build({ stdin: { contents: fixture, loader: "tsx", resolveDir: root },
   plugins: [{ name: "preview-host", setup(b) {
     b.onResolve({ filter: /^@getpaseo\/plugin\/client(?:\/react-native)?$/ }, args => ({ path: args.path, namespace: "preview" }));
     b.onLoad({ filter: /.*/, namespace: "preview" }, args => ({ loader: "js", resolveDir: root,
-      contents: args.path.endsWith("react-native") ? `export {ScrollView} from 'react-native-web';
-export function Icon(){ return null; }
+      contents: args.path.endsWith("react-native") ? `import React from 'react';
+export {ScrollView} from 'react-native-web';
+export function Icon({name,size=10,color='#888'}){const up=name==='ChevronUp';return React.createElement('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:color,strokeWidth:'1.8',strokeLinecap:'round',strokeLinejoin:'round',style:{flexShrink:0}},React.createElement('polyline',{points:up?'18 15 12 9 6 15':'6 9 12 15 18 9'}));}
 export function Modal(){ return null; }
 Modal.Content = function ModalContent(){ return null; }
 export async function copyText(){}` : `

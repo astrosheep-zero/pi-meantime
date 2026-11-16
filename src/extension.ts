@@ -32,7 +32,7 @@ function foregroundOrHandle(view: View, autoDetachMs: number): Result {
     const previewTask = view.task;
     return {
       content: [{ type: 'text', text: `Meantime ${view.task.id} running in background${detachReasonSuffix(view.task.detachReason, autoDetachMs)}.` }],
-      details: previewTask,
+      details: { ...previewTask, snapshotAt: Date.now() },
       structuredContent: { task: json(previewTask), result_available: false },
     };
   }
@@ -328,7 +328,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
         const limit = Number.isInteger(params.limit) && Number(params.limit) > 0 ? Math.min(32, Number(params.limit)) : 10;
         const all = r.list(); const tasks = all.slice(offset, offset + limit).map(t => withTail({ ...t, progress: t.progress?.slice(0, 256) }));
         const page = { tasks, next_offset: offset + limit < all.length ? offset + limit : null, total: all.length,
-          remainingCount: Math.max(0, all.length - offset - tasks.length) };
+          remainingCount: Math.max(0, all.length - offset - tasks.length), snapshotAt: Date.now() };
         const text = tasks.map(taskReceipt).join('\n') || 'No meantime tasks.';
         const result = textResult(`${text}${page.next_offset !== null ? `\n+${all.length - page.next_offset} more` : ''}`, page); result.structuredContent = json(page); return result;
       }
@@ -351,6 +351,9 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       // Snapshot the targets before blocking so the streaming update can name them.
       const targets = [...new Map(ids.map(id => { const t = r.get(id); return [t.id, t] as const; })).values()];
       const waitStartedAt = Date.now();
+      // Wait-window data is producer truth: clients draw the linear wait
+      // progress and the "/ total" text from these, never from guessed defaults.
+      const waitWindow = { waitStartedAt, timeoutMs: cancel ? config.shutdownGraceMs : timeout };
       let lastPreview = '';
       const emitPreview = () => {
         try {
@@ -361,7 +364,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
           lastPreview = key;
           _update?.({
             content: [{ type: 'text', text: snapshots.map(taskReceipt).join('\n') }],
-            details: { tasks: previewTargets, waitStartedAt, ...waitMeta(snapshots) },
+            details: { tasks: previewTargets, ...waitWindow, ...waitMeta(snapshots) },
           });
         } catch { /* A dead renderer cannot interrupt the wait. */ }
       };
@@ -379,13 +382,13 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
           if (result) {
             const receipt = storedResult(withTail(task), result);
             const meta = waitMeta([task]);
-            return { ...receipt, ...(cancel ? { isError: false } : {}), details: { ...receipt.details as object, ...meta },
+            return { ...receipt, ...(cancel ? { isError: false } : {}), details: { ...receipt.details as object, ...meta, ...waitWindow, waitedMs: Math.max(0, Date.now() - waitStartedAt), snapshotAt: Date.now() },
               structuredContent: { ...receipt.structuredContent as Record<string, Json>, ...meta } };
           }
           const previewTask = withTail(task);
           const meta = waitMeta([task]);
           return {
-            ...textResult(noResultReceipt(task), { ...previewTask, ...meta, ...(waitOutcome ? { waitedMs: Math.max(0, Date.now() - waitStartedAt), waitOutcome } : {}) }),
+            ...textResult(noResultReceipt(task), { ...previewTask, ...meta, ...waitWindow, waitedMs: Math.max(0, Date.now() - waitStartedAt), snapshotAt: Date.now(), ...(waitOutcome ? { waitOutcome } : {}) }),
             structuredContent: { task: json(previewTask), result_available: false, ...meta },
           };
         }
@@ -403,7 +406,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
               result_available: result !== undefined, result: (views[i]!.structuredContent as { result?: Json } | undefined)?.result });
           }),
           pending: pending.map(withTail), ...waitMeta([...tasks.map(pair => pair.task), ...pending]),
-          ...(waitOutcome ? { waitedMs: Math.max(0, Date.now() - waitStartedAt), waitOutcome } : {}) };
+          ...waitWindow, waitedMs: Math.max(0, Date.now() - waitStartedAt), snapshotAt: Date.now(), ...(waitOutcome ? { waitOutcome } : {}) };
         return {
           content: [...views.flatMap(view => view.content), { type: 'text', text: `Pending: ${pending.map(task => task.id).join(', ') || '(none)'}` }],
           details: page, structuredContent: json(page),
@@ -415,7 +418,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
         if (cancel || !signal?.aborted) throw error;
         const errMsg = error instanceof Error ? error.message : String(error);
         const abortedTasks = targets.map(t => withTail(r.get(t.id)));
-        return { content: [{ type: 'text', text: errMsg }], details: { tasks: abortedTasks, ...waitMeta(abortedTasks), waitedMs: Math.max(0, Date.now() - waitStartedAt), waitOutcome: 'interrupted' as const }, isError: true };
+        return { content: [{ type: 'text', text: errMsg }], details: { tasks: abortedTasks, ...waitMeta(abortedTasks), ...waitWindow, waitedMs: Math.max(0, Date.now() - waitStartedAt), snapshotAt: Date.now(), waitOutcome: 'interrupted' as const }, isError: true };
       } finally {
         clearInterval(timer);
       }

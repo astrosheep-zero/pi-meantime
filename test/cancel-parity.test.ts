@@ -147,10 +147,15 @@ test('model cancel returns the single-wait stored result with native payload and
     const wait = await pi.call('meantime', { action: 'wait', ids: [id], timeout: 0 });
     // Same stored result, one difference: cancel observes (call succeeds),
     // wait retrieves the task result itself (its error included).
-    assert.deepEqual({ ...cancelled.result, isError: true }, wait.result);
+    const stripTiming = (result: Result): Result => {
+      const details = { ...(result.details as Record<string, unknown>) };
+      for (const key of ['waitStartedAt', 'timeoutMs', 'waitedMs', 'snapshotAt']) delete details[key];
+      return { ...result, details };
+    };
+    assert.deepEqual({ ...stripTiming(cancelled.result), isError: true }, stripTiming(wait.result));
     assert.equal(wait.isError, true);
     assert.deepEqual(cancelled.result.content.slice(1), native.content);
-    assert.deepEqual(cancelled.result.details, { nativeDetails: native.details!, task: (wait.result.details as { task: Snapshot }).task });
+    assert.deepEqual(stripTiming(cancelled.result).details, { nativeDetails: native.details!, task: (stripTiming(wait.result).details as { task: Snapshot }).task });
     assert.deepEqual((cancelled.result.structuredContent as { result: unknown }).result, native.structuredContent);
     assert.equal(cancelled.isError, false, 'a successful cancel does not inherit the task error');
     const task = (cancelled.result.details as { task: Snapshot }).task;

@@ -59,7 +59,7 @@ export function frameColor(colors: PluginTheme["colors"]): string {
 
 /** Hairline between rows inside a flush card. */
 export function dividerColor(colors: PluginTheme["colors"]): string {
-  return mixColor(secondaryColor(colors), colors.surface1 ?? colors.surface0, 0.72);
+  return isDarkSurface(colors) ? "rgba(220,235,255,0.075)" : "rgba(70,94,126,0.085)";
 }
 
 /** Done is green when the theme has one; the pilot lamp always uses this. */
@@ -98,19 +98,24 @@ export function stateText(state: string): string {
   }
 }
 
-/** Cross-platform monospace: explicit Menlo/SF Mono stack on web avoids Chromium's Courier fallback. */
+/** Cross-platform monospace: SF Mono first on web matches the native macOS terminal face. */
 export function monoFont(platform: "ios" | "android" | "web"): string {
   if (platform === "ios") return "Menlo";
   if (platform === "android") return "monospace";
-  return 'Menlo, ui-monospace, "SF Mono", SFMono-Regular, Consolas, monospace';
+  return '"SF Mono", SFMono-Regular, Menlo, ui-monospace, Consolas, monospace';
 }
 
-/** The three card type tokens. Prose headings alone use the host sans face. */
+export function uiFont(platform: "ios" | "android" | "web"): string | undefined {
+  return platform === "web" ? '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif' : undefined;
+}
+
+/** The three card type tokens. Command and body stay monospace; meters and headings use the crisp UI sans face. */
 export const headStyle: TextStyle = { fontWeight: "600" };
 export function typeStyle(platform: "ios" | "android" | "web", kind: "title" | "body" | "meta", prose = false): TextStyle {
-  return { ...(prose ? {} : { fontFamily: monoFont(platform) }),
-    fontSize: kind === "title" ? 13 : kind === "body" ? 12 : 11,
-    lineHeight: kind === "meta" ? 16 : 18, fontWeight: prose ? "600" : "400",
+  const sans = prose || kind === "meta";
+  return { ...(sans ? (uiFont(platform) ? { fontFamily: uiFont(platform) } : {}) : { fontFamily: monoFont(platform), letterSpacing: -0.15 }),
+    fontSize: kind === "title" || kind === "body" ? 13 : 11.5,
+    lineHeight: kind === "meta" ? 16 : 17.5, fontWeight: prose ? "600" : "400",
     ...(kind === "meta" ? { fontVariant: ["tabular-nums"] } : {}) };
 }
 
