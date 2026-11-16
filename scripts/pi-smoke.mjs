@@ -392,10 +392,11 @@ async function completionRace(sdk, root, scenario) {
               calls = [{ id: 'start-a', name: 'bash', arguments: { command: 'sleep 0.12; printf RACE_A' } }];
               if (scenario === 'partial') calls.push({ id: 'start-b', name: 'bash', arguments: { command: 'sleep 0.06; printf RACE_B' } });
             } else if (n === 2 && (scenario === 'active-tool' || scenario === 'batch-boundary')) {
-              calls = [{ id: 'foreground-work', name: 'bash', arguments: { command: 'sleep 0.35; printf FOREGROUND_DONE', __background__: 'no' } }];
+              calls = [{ id: 'foreground-work', name: 'bash', arguments: { command: 'sleep 0.35; printf FOREGROUND_DONE', __meantime__: 'foreground' } }];
             } else if (n === 2 && !unread) {
               // The second request is already streaming when the producer ends.
-              // Delay tool selection to put completion handoff before wait's ack.
+              // Its completion must stay pending until a boundary; a wait can
+              // acknowledge it before that handoff.
               if (scenario === 'before-wait') await new Promise(r => setTimeout(r, 350));
               const task = extension.inspect().tasks.find(t => t.command?.includes('RACE_A'));
               trace.push(`before wait: notification=${task.notification}, running=${task.localRunning}`);
@@ -509,9 +510,10 @@ async function completionRace(sdk, root, scenario) {
       assert.equal(waitResults[0].structuredContent.result_available, true);
       assert.equal(waitResults[0].structuredContent.result.output, 'RACE_A');
     }
-    // A wait acknowledges its task, but cannot retract a completion already
-    // handed off through the fast path (before-wait and partial/B).
-    assert.equal(messages.length, observed && !['partial', 'before-wait'].includes(scenario) ? 0 : 1);
+    // A successful wait suppresses its completion while it is still in our
+    // outbox, including a producer that finished during the streaming request.
+    // In partial, B was not waited on and is handed off at the next boundary.
+    assert.equal(messages.length, observed && scenario !== 'partial' ? 0 : 1);
     if (scenario === 'active-tool' || scenario === 'batch-boundary') {
       const nextRequest = trace.indexOf('request 3: completion visible=1');
       assert.ok(nextRequest >= 0 && nextRequest < trace.indexOf('agent_settled'),
