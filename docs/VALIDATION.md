@@ -9,6 +9,8 @@
 ```sh
 npm run check
 node --experimental-strip-types --test test/notifications-sdk.test.ts
+# Actual package entry against another installed host (not an inline install factory):
+PI_TEST_HOST_MODULES=/path/to/pi/node_modules node --experimental-strip-types scripts/package-entry-smoke.mjs
 ```
 
 `npm run check` 包括类型检查、单元/组件回归、真实 SDK 通知及 CodeMode 集成。SDK 使用本地脚本化 provider，无外部模型请求。`scripts/sdk-codemode.mjs` 的精确 usage 与容量预期对应锁定的 1.3.0，不把较新宿主的 usage 字段/FIFO 行为混进 pinned 检查；1.5.0 的独立证据只覆盖通知集成。

@@ -5,5 +5,5 @@
     "allowJs": true, "allowImportingTsExtensions": true, "verbatimModuleSyntax": true,
     "skipLibCheck": true, "types": ["node"], "lib": ["ES2022", "DOM"]
   },
-  "include": ["index.mjs", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["index.ts", "src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

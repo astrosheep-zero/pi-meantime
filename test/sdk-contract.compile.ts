@@ -8,7 +8,7 @@ import type {
   ToolDefinition, ToolLoadout,
 } from '@earendil-works/pi-coding-agent';
 import { createBashToolDefinition } from '@earendil-works/pi-coding-agent';
-import backgroundPoc from '../index.mjs';
+import backgroundPoc from '../index.ts';
 import { install } from '../src/extension.ts';
 import type { InstallOptions } from '../src/extension.ts';
 import type { Loadout, PiHost, Result, Tool, ToolContext, ToolInfo } from '../src/protocol.ts';

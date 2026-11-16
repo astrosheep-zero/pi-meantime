@@ -18,7 +18,7 @@
 
 Pi 的普通 ExtensionAPI 没有 current-session 或 around-producer 中间件。窄宿主 adapter 因此依赖 **Pi 1.3.0 的非官方集成接缝**：
 
-- 同步临时拦截导出的 `AgentSession.prototype.getAllTools`，调用 `pi.getAllTools()` 捕获真正的当前 session，在 `finally` 中立即恢复；不跨 await 留下全局 prototype 补丁。入口通过 Pi Jiti `require` 加载宿主和内部模块，并把运行宿主的 AgentSession 传给 captureSession，避免 Node 原生导入本地 SDK 副本破坏类身份。
+- 同步临时拦截导出的 `AgentSession.prototype.getAllTools`，调用 `pi.getAllTools()` 捕获真正的当前 session，在 `finally` 中立即恢复；不跨 await 留下全局 prototype 补丁。TypeScript 入口通过 Pi 的扩展模块映射加载宿主和内部模块，并把运行宿主的 AgentSession 传给 captureSession，避免 Node 原生导入本地 SDK 副本破坏类身份。
 - 按代次包装 session `_beforeToolCall`：在 await 原生权限链前，用 `context.args` 的 WeakMap 记录 token、`context.toolCall.arguments` raw 和 parent；权限仍由原 hook 完整执行，不决定/不重跑。`_afterToolCall` 仍是每 session 常驻 fence；before 在 dispose 按归属恢复原 descriptor/原型 lookup。两者都是私有 monkeypatch，不是官方扩展 API；不调用 `extensionRunner.createToolContext`。
 - 包装 loader runtime 的公开 `refreshTools()` 边界：先原生 refresh 让宿主选择实际获胜定义，再 reconcile 并原地装饰；仅原始定义发生修改时第二次原生 refresh，重建复制的 AgentTools。整个动作同步完成、无轮询；不拦截 runner 注册表，也不自行解析私有 custom-tool 优先级。公开方法被 monkeypatch，不等于官方支持此拦截方式。
 

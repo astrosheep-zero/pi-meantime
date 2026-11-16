@@ -9,11 +9,11 @@
   },
   "pi": {
     "extensions": [
-      "./index.mjs"
+      "./index.ts"
     ]
   },
   "files": [
-    "index.mjs",
+    "index.ts",
     "src",
     "scripts",
     "test",

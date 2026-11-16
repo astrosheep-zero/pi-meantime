@@ -22,7 +22,7 @@ pi install npm:pi-meantime@0.8.9
 ```sh
 git clone https://github.com/astrosheep-zero/pi-meantime.git
 cd pi-meantime
-pi -e ./index.mjs
+pi -e ./index.ts
 ```
 
 其他修改同一工具执行路径的扩展可能与宿主适配冲突。
