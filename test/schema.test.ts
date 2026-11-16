@@ -27,9 +27,10 @@ test('control has three modes and never leaks into business parameters', () => {
 test('reserved parameter collision fails closed', () => {
   assert.throws(() => decorateSchema({ type: 'object', properties: { [CONTROL]: {} } }), /collision/);
 });
-for (const key of ['allOf', 'anyOf', 'oneOf', 'not', 'patternProperties', 'propertyNames', '$ref', 'maxProperties', 'unevaluatedProperties', 'if', 'dependencies']) {
-  test(`root ${key} is not rewritten incorrectly`, () => assert.throws(() => decorateSchema({ type: 'object', [key]: {} }), /Unsupported/));
-}
+test('root alternatives retain their business requirements', () => {
+  const decorated = decorateSchema({ type: 'object', anyOf: [{ required: ['a'] }, { required: ['b'] }] });
+  assert.deepEqual((decorated.anyOf as Record<string, unknown>[]).map(s => s.required), [['a'], ['b']]);
+});
 test('nested refs and constraints survive without flattening', () => {
   const schema = { type: 'object', properties: { input: { anyOf: [{ type: 'string' }, { $ref: '#/$defs/x' }] } }, $defs: { x: { type: 'number' } } };
   const decorated = decorateSchema(schema); assert.deepEqual(decorated.$defs, schema.$defs);

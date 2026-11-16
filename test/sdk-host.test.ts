@@ -171,6 +171,35 @@ async function sdk(managed: boolean, maxRunning = 8) {
     async close() { await plugin?.dispose(); session.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
+test('real SDK: closed root alternatives validate before foreground/background admission', async () => {
+  const h = await sdk(true);
+  const release = deferred<void>();
+  const seen: unknown[] = [];
+  const contracts = { type: 'array', minItems: 1, items: { type: 'string', pattern: '^kei/' } };
+  const akumas = { type: 'array', minItems: 1, items: { type: 'string', pattern: '^(?!kei/)' } };
+  try {
+    h.owner.registerTool({ name: 'shapes', label: 'Selectors', description: 'Homogeneous selector alternatives',
+      parameters: { type: 'object', properties: { selectors: { anyOf: [contracts, akumas] } },
+        required: ['selectors'], additionalProperties: false,
+        anyOf: [{ properties: { selectors: contracts } }, { properties: { selectors: akumas } }] } as any,
+      async execute(_id, args) {
+        seen.push(args);
+        if (seen.length === 2) await release.promise;
+        return { content: [{ type: 'text', text: 'done' }], details: undefined };
+      } });
+    assert.equal((await h.call('shapes', { selectors: ['kei/example'], __meantime__: 'foreground' })).isError, false);
+    const background = await h.call('shapes', { selectors: ['@worker'], __meantime__: 'background' });
+    assert.equal(background.isError, false);
+    const id = (background.result.structuredContent as any).task.id;
+    release.resolve();
+    assert.equal((await h.call('meantime', { action: 'wait', ids: [id], timeout: 1 })).isError, false);
+    for (const args of [{ selectors: ['kei/example', '@worker'] }, { selectors: [] }, { selectors: ['@worker'], extra: true }, { selectors: ['@worker'], __meantime__: 'yes' }]) {
+      assert.equal((await h.call('shapes', args)).isError, true);
+    }
+    assert.deepEqual(seen, [{ selectors: ['kei/example'] }, { selectors: ['@worker'] }]);
+  } finally { release.resolve(); await h.close(); }
+});
+
 test('real SDK: reload drains stale approved/blocked native prehooks behind one permanent result fence', async () => {
   const root = mkdtempSync(join(tmpdir(), 'meantime-reload-'));
   const settings = SettingsManager.inMemory();

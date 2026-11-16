@@ -26,7 +26,7 @@ Pi 的普通 ExtensionAPI 没有 current-session 或 around-producer 中间件�
 
 ## 参数与完成边界
 
-支持的 object-root Schema 通过 `decorateSchema` 增加可选 `__meantime__: "auto" | "background" | "foreground"`，不放松业务约束。根级复杂组合、条件、pattern/property 限制和保留字段冲突仍拒绝接管。原生工具管理 Bash、PowerShell 与内置 CodeMode；CodeMode 只包装 execute，不装饰 Schema。非原生工具（包括 Square 与内置 MCP 提供的外部工具）默认全部管理，再按 include/exclude 筛选；除内置 CodeMode 的 model-only 声明外，hidden、model-only、sequential 工具保持原样。宿主全局顺序执行时不 detach。
+支持的 object-root Schema 通过 `decorateSchema` 增加可选 `__meantime__: "auto" | "background" | "foreground"`，不放松业务约束。只在根对象及其 allOf/anyOf/oneOf 分支加入控制字段；嵌套业务 schema 不改，不生成条件、展开引用或放宽业务约束。需要语义重写的根条件、计数、常量、属性名等约束及保留字段冲突拒绝接管，原工具保持可用但不提供后台能力。嵌套引用只保留 definition-local JSON Pointer，拒绝可能重新进入已装饰根对象的引用（包括通过定义间接返回根）；不承诺完整 JSON Schema。模型接口的 schema 子集与 strict 策略仍由 Pi provider 适配，不承诺跨厂商严格采样兼容。原生工具管理 Bash、PowerShell 与内置 CodeMode；CodeMode 只包装 execute，不装饰 Schema。非原生工具（包括 Square 与内置 MCP 提供的外部工具）默认全部管理，再按 include/exclude 筛选；除内置 CodeMode 的 model-only 声明外，hidden、model-only、sequential 工具保持原样。宿主全局顺序执行时不 detach。
 
 控制字段在原 `prepareArguments` **之前**剥离，mode 只保存在内部调用数据中；原准备、校验和全部权限处理各一次。TaskRuntime admission 在原名 execute 内、权限处理全部结束后发生。拒绝、无效调用及容量不足不能启动原生副作用；权限钩子修改后的业务参数不再次校验。没有自派发递归或 readiness ticket。
 
