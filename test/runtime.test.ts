@@ -69,7 +69,7 @@ test('fast foreground result completes without a completion notification', async
 test('explicit background returns before producer, notification waits for finalized parent result', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     assert.equal(view.kind, 'handle'); assert.equal(view.task.state, 'running');
     work.resolve(ok()); await until(() => h.runtime.get(view.task.id).state === 'completed');
     await sleep(10); assert.equal(h.notifications.length, 0);
@@ -80,7 +80,7 @@ test('explicit background returns before producer, notification waits for finali
 test('explicit background settles within explicitDetachMs as a foreground result', async () => {
   const h = runtimeHarness({ autoDetachMs: 0, explicitDetachMs: 25 });
   try {
-    const view = await h.runtime.run({ tool: 'fast', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true,
+    const view = await h.runtime.run({ tool: 'fast', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true,
       execute: async () => ok('fast') });
     assert.equal(view.kind, 'result');
     if (view.kind === 'result') assert.equal(view.result.content.map(block => block.type === 'text' ? block.text : '').join(''), 'fast');
@@ -94,7 +94,7 @@ test('explicit background settles within explicitDetachMs as a foreground result
 test('explicit background still running after explicitDetachMs detaches with explicit attribution', async () => {
   const h = runtimeHarness({ autoDetachMs: 0, explicitDetachMs: 20 }); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     assert.equal(view.kind, 'handle');
     assert.equal(view.task.detachReason, 'explicit');
     assert.equal(h.records.size, 1, 'the late handoff is indexed once');
@@ -155,7 +155,7 @@ for (const ending of ['completion', 'cancel', 'close', 'shortcut', 'explicit'] a
   const clock = steerClock(t);
   const h = runtimeHarness({ autoDetachMs: 0 }); const work = deferred<Outcome>(), entered = deferred<void>(); let signal: AbortSignal | undefined;
   try {
-    const waiting = h.runtime.run({ tool: 'long', kind: 'tool', callId: 'c1', mode: ending === 'explicit' ? 'yes' : 'auto', canDetach: true,
+    const waiting = h.runtime.run({ tool: 'long', kind: 'tool', callId: 'c1', mode: ending === 'explicit' ? 'background' : 'auto', canDetach: true,
       execute: s => { signal = s; s.addEventListener('abort', () => work.resolve(ok('cancelled'))); entered.resolve(); return work.promise; } });
     await entered.promise;
     const task = [...h.runtime.tasks.values()][0]!;
@@ -179,7 +179,7 @@ for (const ending of ['completion', 'cancel', 'close', 'shortcut', 'explicit'] a
 test('no mode disables timed detachment but remains cancellable', async () => {
   const h = runtimeHarness(); let aborted = false;
   try {
-    const wait = h.runtime.run({ tool: 'strict', kind: 'tool', callId: 'c1', mode: 'no', canDetach: true,
+    const wait = h.runtime.run({ tool: 'strict', kind: 'tool', callId: 'c1', mode: 'foreground', canDetach: true,
       execute: signal => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); }); }) });
     await sleep(h.config.autoDetachMs + 10);
     assert.equal(h.runtime.detachAll('timeout'), 0);
@@ -193,7 +193,7 @@ test('no-mode pending steer at its deadline still waits for approval and its con
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
     h.runtime.prompt(true);
-    const wait = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'c1', mode: 'no', canDetach: true, execute: () => work.promise });
+    const wait = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'c1', mode: 'foreground', canDetach: true, execute: () => work.promise });
     await Promise.resolve();
     assert.equal(h.runtime.detachAll('steer'), 0);
     clock.tick(3000);
@@ -223,7 +223,7 @@ test('approval gate defers explicit yes until prompt closes, never until a later
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
     h.runtime.prompt(true);
-    const waiting = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const waiting = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     await new Promise<void>(resolve => setImmediate(resolve));
     clock.tick(1000); assert.equal(h.runtime.detachAll('steer'), 0);
     assert.equal(h.runtime.list()[0]!.delivery, 'foreground');
@@ -238,7 +238,7 @@ test('steer cannot postpone a shortcut already waiting on approval', async t => 
   const h = runtimeHarness({ autoDetachMs: 0 }); const work = deferred<Outcome>();
   try {
     h.runtime.prompt(true);
-    const waiting = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'no', canDetach: true, execute: () => work.promise });
+    const waiting = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'foreground', canDetach: true, execute: () => work.promise });
     await Promise.resolve();
     assert.equal(h.runtime.detachAll('shortcut'), 0); assert.equal(h.runtime.detachAll('steer'), 0);
     h.runtime.prompt(false);
@@ -252,7 +252,7 @@ test('at the mature steer deadline, approval denial still settles before prompt-
   const h = runtimeHarness({ autoDetachMs: 0 }); const work = deferred<Outcome>();
   try {
     h.runtime.prompt(true);
-    const waiting = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'c1', mode: 'no', canDetach: true, execute: () => work.promise });
+    const waiting = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'c1', mode: 'foreground', canDetach: true, execute: () => work.promise });
     await Promise.resolve(); clock.tick(3000);
     h.runtime.prompt(false);
     assert.equal(h.runtime.detachAll('steer'), 0, 'only the approval continuation gate prevents this mature steer');
@@ -269,10 +269,10 @@ test('completion handoff never detaches foreground work or interrupts unrelated 
   const h = runtimeHarness({ autoDetachMs: 0 });
   const background = deferred<Outcome>(), foreground = deferred<Outcome>(), waited = deferred<Outcome>();
   try {
-    const notice = await h.runtime.run({ tool: 'notice', kind: 'tool', callId: 'notice', mode: 'yes', canDetach: true, execute: () => background.promise });
-    const other = await h.runtime.run({ tool: 'other', kind: 'tool', callId: 'other', mode: 'yes', canDetach: true, execute: () => waited.promise });
+    const notice = await h.runtime.run({ tool: 'notice', kind: 'tool', callId: 'notice', mode: 'background', canDetach: true, execute: () => background.promise });
+    const other = await h.runtime.run({ tool: 'other', kind: 'tool', callId: 'other', mode: 'background', canDetach: true, execute: () => waited.promise });
     h.runtime.published('notice', notice.task.id);
-    const front = h.runtime.run({ tool: 'foreground', kind: 'tool', callId: 'front', mode: 'no', canDetach: true, execute: () => foreground.promise });
+    const front = h.runtime.run({ tool: 'foreground', kind: 'tool', callId: 'front', mode: 'foreground', canDetach: true, execute: () => foreground.promise });
     let waitReleased = false;
     const waiting = h.runtime.wait(other.task.id, 60_000).then(result => { waitReleased = true; return result; });
     background.resolve(ok()); await h.runtime.tasks.get(notice.task.id)!.done;
@@ -289,7 +289,7 @@ test('completion handoff never detaches foreground work or interrupts unrelated 
 test('reading result acknowledges completion and prevents duplicate notification', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     work.resolve(ok()); await until(() => h.runtime.get(view.task.id).state === 'completed');
     assert.ok(h.runtime.result(view.task.id).result); h.runtime.published('c1'); await sleep(15);
     assert.equal(h.notifications.length, 0);
@@ -300,7 +300,7 @@ test('notification enqueue failure is retried; it is not falsely marked delivere
   const runtime = new TaskRuntime(h.config, { ...h.sink, notify() { if (++sends < 2) throw new Error('busy'); } });
   const work = deferred<Outcome>();
   try {
-    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     runtime.published('c1'); work.resolve(ok()); await until(() => runtime.get(view.task.id).notification === 'queued');
     assert.equal(sends, 2);
   } finally { work.resolve(ok()); await runtime.close(); await h.close(); }
@@ -309,7 +309,7 @@ async function notificationBatch(count: number) {
   const h = runtimeHarness({ notifyDebounceMs: 5000, maxRunning: 32 });
   const work = deferred<Outcome>(), ids: string[] = [];
   for (let i = 0; i < count; i++) {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `notice-${i}`, mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `notice-${i}`, mode: 'background', canDetach: true, execute: () => work.promise });
     ids.push(view.task.id); h.runtime.published(`notice-${i}`, view.task.id);
   }
   work.resolve(ok());
@@ -442,10 +442,10 @@ test('late notification receipts preserve observation and closed-generation supp
 test('capacity counts actual live producers, not foreground waiters', async () => {
   const h = runtimeHarness({ maxRunning: 1 }); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     h.runtime.cancel(view.task.id);
     assert.equal(h.runtime.get(view.task.id).state, 'cancel_requested');
-    assert.throws(() => h.runtime.run({ tool: 'two', kind: 'tool', callId: 'c2', mode: 'yes', canDetach: true, execute: async () => ok() }), /capacity/);
+    assert.throws(() => h.runtime.run({ tool: 'two', kind: 'tool', callId: 'c2', mode: 'background', canDetach: true, execute: async () => ok() }), /capacity/);
     work.resolve(ok()); await until(() => TaskRuntime.liveProducerCount() === 0);
     assert.equal(h.runtime.get(view.task.id).state, 'completed');
     assert.equal(h.runtime.get(view.task.id).isError, false); // Late native success is retained, not relabelled as an error.
@@ -454,7 +454,7 @@ test('capacity counts actual live producers, not foreground waiters', async () =
 test('non-cooperative producer survives local cancel; shutdown is bounded and no late notification leaks', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'remote', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'remote', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     h.runtime.published('c1'); await h.runtime.close();
     assert.equal(h.runtime.get(view.task.id).state, 'outcome_unknown');
     assert.equal(h.runtime.get(view.task.id).localRunning, true);
@@ -463,7 +463,7 @@ test('non-cooperative producer survives local cancel; shutdown is bounded and no
 });
 test('recovery never replays unfinished work or generates stale notifications', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
-  const view = await h.runtime.run({ tool: 'remote', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+  const view = await h.runtime.run({ tool: 'remote', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
   await h.runtime.close();
   const other = new TaskRuntime(h.config, { ...h.sink, notify() { throw new Error('must not notify'); } }, [...h.records.values()]);
   try {
@@ -474,7 +474,7 @@ test('recovery never replays unfinished work or generates stale notifications', 
 test('pre-aborted calls and print-mode explicit background never execute', async () => {
   const h = runtimeHarness(); let calls = 0; const ctrl = new AbortController(); ctrl.abort();
   try {
-    const request = { tool: 'one', kind: 'tool' as const, callId: 'c1', mode: 'yes' as const, canDetach: true, execute: async () => { calls++; return ok(); } };
+    const request = { tool: 'one', kind: 'tool' as const, callId: 'c1', mode: 'background' as const, canDetach: true, execute: async () => { calls++; return ok(); } };
     assert.throws(() => h.runtime.run({ ...request, parentSignal: ctrl.signal }), /cancelled before/);
     assert.throws(() => h.runtime.run({ ...request, canDetach: false }), /unavailable/); assert.equal(calls, 0);
   } finally { await h.close(); }
@@ -482,7 +482,7 @@ test('pre-aborted calls and print-mode explicit background never execute', async
 test('no-mode user triggers cannot bypass print/json detach admission', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const wait = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'print', mode: 'no', canDetach: false, execute: () => work.promise });
+    const wait = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'print', mode: 'foreground', canDetach: false, execute: () => work.promise });
     assert.equal(h.runtime.detachAll('steer'), 0); assert.equal(h.runtime.detachAll('shortcut'), 0);
     work.resolve(ok()); assert.equal((await wait).kind, 'result'); assert.equal(h.records.size, 0);
   } finally { work.resolve(ok()); await h.close(); }
@@ -501,7 +501,7 @@ test('live output tail follows the full partial text and is replaced by finalize
   const h = runtimeHarness(); const work = deferred<Outcome>();
   let update!: import('../src/protocol.ts').Update;
   try {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'live', mode: 'yes', canDetach: true,
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'live', mode: 'background', canDetach: true,
       execute: (_signal, onUpdate) => { update = onUpdate; return work.promise; } });
     const text = 'HEAD\n' + '🦈'.repeat(2000) + '\nlatest stdout\nlatest stderr';
     update(ok(text).result);
@@ -534,7 +534,7 @@ test('a rejected or malformed producer produces a settled error, never an unhand
 test('late tool usage stays in the task ledger without inventing foreground usage', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'metered', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'metered', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
     const usage = { input: 3, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 7,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const result = ok(); result.result.usage = usage; work.resolve(result);
@@ -544,10 +544,10 @@ test('late tool usage stays in the task ledger without inventing foreground usag
 });
 test('quota is retained across runtime shutdown until non-cooperative producers actually settle', async () => {
   const h = runtimeHarness({ maxRunning: 1 }); const work = deferred<Outcome>();
-  await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true, execute: () => work.promise });
+  await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true, execute: () => work.promise });
   await h.runtime.close(); const next = new TaskRuntime(h.config, h.sink, [...h.records.values()]);
   try {
-    assert.throws(() => next.run({ tool: 'next', kind: 'tool', callId: 'c2', mode: 'yes', canDetach: true, execute: async () => ok() }), /capacity/);
+    assert.throws(() => next.run({ tool: 'next', kind: 'tool', callId: 'c2', mode: 'background', canDetach: true, execute: async () => ok() }), /capacity/);
     work.resolve(ok()); await until(() => TaskRuntime.liveProducerCount() === 0);
     assert.equal((await next.run({ tool: 'next', kind: 'tool', callId: 'c3', mode: 'auto', canDetach: true, execute: async () => ok() })).kind, 'result');
   } finally { work.resolve(ok()); await next.close(); await h.close(); }
@@ -557,17 +557,17 @@ test('list orders running tasks before ended ones, newest first inside each grou
   const older = deferred<Outcome>(); const newer = deferred<Outcome>();
   const doneWork = deferred<Outcome>(); const laterWork = deferred<Outcome>();
   try {
-    const olderView = await h.runtime.run({ tool: 'older-running', kind: 'tool', callId: 'older', mode: 'yes', canDetach: true, execute: () => older.promise });
+    const olderView = await h.runtime.run({ tool: 'older-running', kind: 'tool', callId: 'older', mode: 'background', canDetach: true, execute: () => older.promise });
     await sleep(2);
-    const done = await h.runtime.run({ tool: 'done', kind: 'tool', callId: 'done', mode: 'yes', canDetach: true, execute: () => doneWork.promise });
+    const done = await h.runtime.run({ tool: 'done', kind: 'tool', callId: 'done', mode: 'background', canDetach: true, execute: () => doneWork.promise });
     doneWork.resolve(ok());
     await until(() => !h.runtime.get(done.task.id).localRunning);
     await sleep(2);
-    const later = await h.runtime.run({ tool: 'later-done', kind: 'tool', callId: 'later', mode: 'yes', canDetach: true, execute: () => laterWork.promise });
+    const later = await h.runtime.run({ tool: 'later-done', kind: 'tool', callId: 'later', mode: 'background', canDetach: true, execute: () => laterWork.promise });
     laterWork.resolve(ok());
     await until(() => !h.runtime.get(later.task.id).localRunning);
     await sleep(2);
-    await h.runtime.run({ tool: 'newer-running', kind: 'tool', callId: 'newer', mode: 'yes', canDetach: true, execute: () => newer.promise });
+    await h.runtime.run({ tool: 'newer-running', kind: 'tool', callId: 'newer', mode: 'background', canDetach: true, execute: () => newer.promise });
     assert.ok(h.runtime.get(olderView.task.id).localRunning, 'the older task is still running');
     assert.deepEqual(h.runtime.list().map(task => task.tool), ['newer-running', 'older-running', 'later-done', 'done']);
   } finally { older.resolve(ok()); newer.resolve(ok()); doneWork.resolve(ok()); laterWork.resolve(ok()); await h.close(); }
@@ -578,7 +578,7 @@ test('terminal retention bounds task count without a second text limit', async (
   try {
     for (let i = 0; i < 5; i++) {
       const work = deferred<Outcome>();
-      const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `c${i}`, mode: 'yes', canDetach: true, execute: () => work.promise });
+      const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `c${i}`, mode: 'background', canDetach: true, execute: () => work.promise });
       h.runtime.published(`c${i}`); work.resolve(ok('x'.repeat(100_000)));
       await until(() => !h.runtime.get(view.task.id).localRunning);
       h.runtime.result(view.task.id);
@@ -591,7 +591,7 @@ test('terminal retention bounds task count without a second text limit', async (
 test('a finalized result with a reused call ID but another task UUID cannot release notification', async () => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'reused', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'reused', mode: 'background', canDetach: true, execute: () => work.promise });
     work.resolve(ok()); await until(() => h.runtime.get(view.task.id).state === 'completed');
     h.runtime.published('reused', 'mt_0000000f'); await sleep(10);
     assert.equal(h.notifications.length, 0);
@@ -602,10 +602,10 @@ test('a finalized result with a reused call ID but another task UUID cannot rele
 test('a long-running task finishing last keeps its result even when newer-created tasks filled retention', async () => {
   const h = runtimeHarness({ maxRetained: 1 }); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'old-long', kind: 'tool', callId: 'long', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'old-long', kind: 'tool', callId: 'long', mode: 'background', canDetach: true, execute: () => work.promise });
     for (let i = 0; i < 3; i++) {
       const short = deferred<Outcome>();
-      const handle = await h.runtime.run({ tool: 'new-short', kind: 'tool', callId: `short${i}`, mode: 'yes', canDetach: true, execute: () => short.promise });
+      const handle = await h.runtime.run({ tool: 'new-short', kind: 'tool', callId: `short${i}`, mode: 'background', canDetach: true, execute: () => short.promise });
       h.runtime.published(`short${i}`); short.resolve(ok());
       await until(() => !h.runtime.get(handle.task.id).localRunning); h.runtime.result(handle.task.id);
     }
@@ -619,7 +619,7 @@ test('a long-running task finishing last keeps its result even when newer-create
 test('wait handles timeouts, cancellation and long waits without cancelling the producer', async (t) => {
   const h = runtimeHarness(); const work = deferred<Outcome>();
   try {
-    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'w1', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'slow', kind: 'tool', callId: 'w1', mode: 'background', canDetach: true, execute: () => work.promise });
     assert.match(view.task.id, /^mt_[a-f0-9]{8}$/);
     const early = await h.runtime.wait(view.task.id, 10);
     assert.equal(early.result, undefined); assert.equal(early.task.state, 'running');
@@ -657,7 +657,7 @@ test('CodeMode close coalesces, really drains late pipelines and persists comple
   const work = deferred<Outcome>(); let signal: AbortSignal | undefined, released = 0;
   try {
     const view = await h.runtime.run({ tool: 'codemode', kind: 'tool', callId: 'root', codemodeRootId: 'root',
-      mode: 'yes', canDetach: true, onSettled() { released++; }, execute(s) { signal = s; return work.promise; } });
+      mode: 'background', canDetach: true, onSettled() { released++; }, execute(s) { signal = s; return work.promise; } });
     h.runtime.published('root');
     const closing = h.runtime.close();
     assert.equal(h.runtime.close(), closing, 'concurrent shutdown joins the same drain');
@@ -681,7 +681,7 @@ test('a crash between completion and notification re-queues the notice on recove
   const h = runtimeHarness({ notifyDebounceMs: 0 });
   try {
     const work = deferred<Outcome>();
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'yes', canDetach: true,
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c1', mode: 'background', canDetach: true,
       execute: () => work.promise });
     h.runtime.published('c1');
     work.resolve(ok('done while nobody watched'));

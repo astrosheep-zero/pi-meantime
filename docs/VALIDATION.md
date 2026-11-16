@@ -39,7 +39,7 @@ node --import /tmp/meantime-stock-sdk-loader.mjs --experimental-strip-types --te
 |---|---|
 | Schema / adapter | 原名与元数据保留；控制字段在原 preparer 前剥离；权限完整一次，拒绝不启动 producer；refresh 同步 reconcile；dispose 按归属恢复 |
 | CodeMode | 只包装真实 builtin execute，不重复注册；carrier/fence/scope 保留；脚本局部状态与正常 finally 连续执行，不重放；显式后台子任务独立；完成关联记录、lateScope、JSON 序列化及 usage 不重计；原版 pinned SDK 的原生容量/取消/reload 回归 |
-| runtime / 取消 | auto/yes/no、三秒用户 steer、快捷键和 detach；通知不触发 detach、不释放其他任务 wait；取消 observer 不取消 producer；错误按最终 Outcome 裁决 |
+| runtime / 取消 | auto/foreground/background、三秒用户 steer、快捷键和 detach；通知不触发 detach、不释放其他任务 wait；取消 observer 不取消 producer；错误按最终 Outcome 裁决 |
 | busy / idle 通知 | busy completion 保留 pending，不移入宿主 steering；公开边界交接每批最多16项，17项最终全部到达；已空闲完成主动发送 triggerTurn:true，无需其他事件；审批 continuation 与压缩结束后恢复推进 |
 | wait 交接前抑制 | 单项/批量成功 wait 抑制尚未交接结果；活跃 waiter 暂停通知；timeout 返回的已有结果被 observed，未返回的结果在 waiter 释放后重新推进；abort 不假装读取、不取消 producer |
 | 失败 / Stop / 清理 | 真实准备拒绝（gated beforeStart + abort + invalid section）只降级 append-only，不再次 wake；250ms/1000ms 有限退避且其他回调不绕过；耗尽失败可见、完整结果保留并保护免裁剪，后批能推进；Stop 取消 retry 并禁止复活，cleanup 取消 generation timers；已消费后 Promise 晚拒绝不重投，也不抑制后续普通 idle 唤起 |

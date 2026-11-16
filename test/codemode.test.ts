@@ -13,7 +13,7 @@ import { validateConfig } from '../src/config.ts';
 // Separate process: native admission is process-global, and this checks actual
 // builtin decoration with a public factory rather than a private executor or using
 // a sandbox double. The script's installed-host variant additionally checks
-// index.mjs/Jiti's module identity.
+// index.ts/Jiti's module identity.
 test('native CodeMode: continuation, descendants, accounting, capacity and lifecycle through real SDK', { timeout: 45_000 }, async () => {
   const child = spawn(process.execPath, ['--experimental-strip-types', fileURLToPath(new URL('../scripts/sdk-codemode.mjs', import.meta.url))], {
     cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: ['ignore', 'pipe', 'pipe'],

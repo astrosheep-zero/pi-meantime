@@ -29,7 +29,7 @@ const fixture = (version = 'v1', exposure = 'direct') => ({
   name: 'target', label: 'target', description: 'Result-hook parity fixture', parameters: schema, exposure,
   async execute(_id, args) {
     executions++;
-    assert.equal(args.__background__, undefined, 'control must not reach original implementation');
+    assert.equal(args.__meantime__, undefined, 'control must not reach original implementation');
     if (pending.has(args.key)) await pending.get(args.key).promise;
     return { content: [{ type: 'text', text: `${version}:${version === 'v1' ? 'RAW_FIXTURE' : 'RAW_V2'}` }], details: undefined };
   },
@@ -118,7 +118,7 @@ try {
   ({ session } = await sdk.createAgentSession({ cwd: root, agentDir: join(root, 'agent'), resourceLoader: loader, settingsManager, sessionManager: manager }));
   await session.bindExtensions({ mode: 'rpc' });
   const call = (tool, input) => session.agent.state.tools.find(t => t.name === 'gate').execute(`gate-${++taskSequence}`, { tool, input }, new AbortController().signal);
-  const fg = await call('target', { key: 'fg', __background__: 'no' });
+  const fg = await call('target', { key: 'fg', __meantime__: 'foreground' });
   assert.equal(text(fg), 'REDACTED_FIXTURE');
   assert.equal(fg.isError, true);
   assert.equal(executions, 1);
@@ -128,7 +128,7 @@ try {
   assert.equal(executions, count, 'permission denial must prevent execution');
 
   const release = deferred('bg');
-  const handle = await call('target', { key: 'bg', __background__: 'yes' });
+  const handle = await call('target', { key: 'bg', __meantime__: 'background' });
   assert.equal(handle.structuredContent.result_available, false);
   const id = handle.structuredContent.task.id;
   const afterHandle = observations.length;
@@ -139,19 +139,19 @@ try {
   // A real QuickJS codemode script reaches the patched original by its original name.
   const codeTool = session.agent.state.tools.find(t => t.name === 'codemode');
   assert.ok(codeTool, 'real codemode extension must be active');
-  const code = await codeTool.execute('code-gate', { code: 'text(await tools.target({key:"code",__background__:"no"}));' }, new AbortController().signal);
+  const code = await codeTool.execute('code-gate', { code: 'text(await tools.target({key:"code",__meantime__:"foreground"}));' }, new AbortController().signal);
   assert.match(text(code), /REDACTED_FIXTURE/);
-  const bash = await call('bash', { command: 'printf SAME_NAME_BASH', __background__: 'no' });
+  const bash = await call('bash', { command: 'printf SAME_NAME_BASH', __meantime__: 'foreground' });
   assert.match(text(bash), /SAME_NAME_BASH/);
 
   source.registerTool(fixture('v2'));
-  await call('target', { key: 'v2', __background__: 'no' });
-  assert.match(text(await call('target', { key: 'v2-check', __background__: 'no' })), /^v2:/);
+  await call('target', { key: 'v2', __meantime__: 'foreground' });
+  assert.match(text(await call('target', { key: 'v2-check', __meantime__: 'foreground' })), /^v2:/);
   source.registerTool(fixture('v2', 'hidden'));
   assert.match(text(await call('target', { key: 'hidden' })), /not found|not available|not callable/i);
   source.registerTool(fixture('v2'));
-  await call('target', { key: 'restored', __background__: 'no' });
-  assert.match(text(await call('target', { key: 'restored-check', __background__: 'no' })), /^v2:/);
+  await call('target', { key: 'restored', __meantime__: 'foreground' });
+  assert.match(text(await call('target', { key: 'restored-check', __meantime__: 'foreground' })), /^v2:/);
 
   const report = {
     passed: ['same name', 'strict input schema', 'control stripping', 'permission denial', 'background detach', 'real codemode', 'native bash', 'source update/withdrawal/restoration'],

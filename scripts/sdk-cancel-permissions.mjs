@@ -99,8 +99,8 @@ try {
         } },
         async execute(_id, { tag, marker }, _signal, _update, ctx) {
           const outcome = marker
-            ? await ctx.executeTool(mcpOriginal, { ms: 1, marker, __background__: 'yes' })
-            : await ctx.executeTool(original, { rawError: false, tag, __background__: 'yes' });
+            ? await ctx.executeTool(mcpOriginal, { ms: 1, marker, __meantime__: 'background' })
+            : await ctx.executeTool(original, { rawError: false, tag, __meantime__: 'background' });
           return { ...outcome.result, isError: outcome.isError };
         } });
       if (managed) extension = install(pi, { config: validateConfig({ autoDetachMs: 15,
@@ -167,7 +167,7 @@ try {
       assert.equal(native.isError, finalError, 'SDK final outcome is authoritative');
       assert.deepEqual(native.result.content, makeResult(rawError, 'hook-native').content);
       assert.deepEqual(native.result.structuredContent, makeResult(rawError, 'hook-native').structuredContent);
-      const wrapped = await invoke(original, { rawError, finalError, tag: 'hook-wrapped', __background__: 'no' });
+      const wrapped = await invoke(original, { rawError, finalError, tag: 'hook-wrapped', __meantime__: 'foreground' });
       assert.equal(wrapped.isError, finalError);
       assert.equal(wrapped.result.isError, finalError);
       assert.deepEqual(wrapped.result.content, makeResult(rawError, 'hook-wrapped').content);
@@ -186,7 +186,7 @@ try {
     const tag = finalError === false ? 'cancel-hook' : 'cancel';
     const native = nativeOutcomes.get(tag);
     const wrappedController = new AbortController();
-    const wrappedPending = invoke(original, { rawError: true, tag: `${tag}-wrapped`, waitForAbort: true, __background__: 'no',
+    const wrappedPending = invoke(original, { rawError: true, tag: `${tag}-wrapped`, waitForAbort: true, __meantime__: 'foreground',
       ...(finalError === undefined ? {} : { finalError }) }, { signal: wrappedController.signal });
     await until(() => calls.has(`${tag}-wrapped`), 'wrapped body did not start');
     wrappedController.abort();
@@ -205,7 +205,7 @@ try {
     gate = { name: original };
     const beforeTasks = tasks().length; const beforeCalls = bodyCount(); const beforeEvents = events.length;
     let settled = false;
-    const pending = invoke(original, { rawError: false, tag: 'outer-denied', __background__: 'yes' }).then(value => { settled = true; return value; });
+    const pending = invoke(original, { rawError: false, tag: 'outer-denied', __meantime__: 'background' }).then(value => { settled = true; return value; });
     await until(() => pendingChoice, 'outer permission selector did not open');
     await delay(50);
     assert.equal(settled, false); assert.equal(tasks().length, beforeTasks); assert.equal(bodyCount(), beforeCalls);
@@ -266,7 +266,7 @@ try {
   await check('approved_mcp_request_reuses_capacity_and_runs_once', async () => {
     gate = { name: mcpOriginal };
     const marker = join(root, 'mcp-approved-side-effect'); const beforeMcpCalls = mcpCallCount();
-    const pending = invoke(mcpOriginal, { ms: 60, marker, __background__: 'yes' });
+    const pending = invoke(mcpOriginal, { ms: 60, marker, __meantime__: 'background' });
     await until(() => pendingChoice, 'MCP approval selector did not open');
     assert.equal(mcpCallCount(), beforeMcpCalls);
     pendingChoice('Yes'); const outcome = await pending;
@@ -283,7 +283,7 @@ try {
     gate = { name: original }; const beforeCalls = bodyCount(); const beforeEvents = events.length;
     session.extensionRunner.setUIContext(undefined, 'print');
     try {
-      const outcome = await invoke(original, { rawError: false, tag: 'no-ui-denied', __background__: 'no' });
+      const outcome = await invoke(original, { rawError: false, tag: 'no-ui-denied', __meantime__: 'foreground' });
       await turn();
       assert.equal(outcome.isError, true); assert.equal(bodyCount(), beforeCalls); assertReleased();
       assert.ok(outcome.result.content.some(block => block.text?.includes('FIXTURE_NO_UI_DENY')));
@@ -295,7 +295,7 @@ try {
   await check('plain_tool_call_block_is_not_claimed_as_permission_ui', async () => {
     gate = { name: original, plainBlock: true };
     const beforeEvents = events.length; const beforeCalls = bodyCount();
-    const outcome = await invoke(original, { rawError: false, tag: 'hook-block', __background__: 'no' });
+    const outcome = await invoke(original, { rawError: false, tag: 'hook-block', __meantime__: 'foreground' });
     await turn();
     assert.equal(outcome.isError, true); assert.equal(bodyCount(), beforeCalls); assertReleased();
     assert.equal(events.slice(beforeEvents).filter(event => event.type.startsWith('ui_prompt_')).length, 0);

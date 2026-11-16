@@ -36,7 +36,7 @@ async function sdk(managed: boolean, maxRunning = 8) {
     prepareArguments(raw: unknown) {
       repairs.push(raw);
       const args = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      assert.equal('__background__' in args, false);
+      assert.equal('__meantime__' in args, false);
       return { ...args, n: Number(args.n) + 1 };
     },
     async execute(id: string, args: Record<string, unknown>, signal: AbortSignal | undefined, update: ((v: unknown) => void) | undefined, ctx: any) {
@@ -44,7 +44,7 @@ async function sdk(managed: boolean, maxRunning = 8) {
       assert.equal(args, inputs.get(id));
       assert.equal(args.n, 13);
       assert.equal(args.afterValidation, true, 'last permission mutation is not revalidated');
-      assert.equal('__background__' in args, false);
+      assert.equal('__meantime__' in args, false);
       assert.equal(ctx.signal, signal);
       signals.set(id, signal);
       assert.equal(typeof ctx.executeTool, 'function');
@@ -86,7 +86,7 @@ async function sdk(managed: boolean, maxRunning = 8) {
           return { content: [{ type: 'text' as const, text }], details: nativeDetails[String(args.shape)] };
         } });
       for (const [name, parameters] of [
-        ['unmanaged', { type: 'object', properties: { __background__: { type: 'string' } } }],
+        ['unmanaged', { type: 'object', properties: { __meantime__: { type: 'string' } } }],
         ['primitive', { type: 'string' }], ['array', { type: 'array', items: { type: 'number' } }],
       ] as const) pi.registerTool({ name, label: name, description: 'Unmanaged input contract fixture', parameters: parameters as any,
         async execute(id) {
@@ -97,7 +97,7 @@ async function sdk(managed: boolean, maxRunning = 8) {
       pi.on('tool_call', event => {
         trace.push({ kind: 'pre', id: event.toolCallId, name: event.toolName, parent: event.parentToolCallId });
         if (event.toolName !== 'victim') return;
-        assert.equal('__background__' in event.input, false);
+        assert.equal('__meantime__' in event.input, false);
         event.input.n = Number(event.input.n) + 10;
         inputs.set(event.toolCallId, event.input);
         if (event.input.mode === 'blocked') return { block: true, reason: 'native denial' };
@@ -220,7 +220,7 @@ test('real SDK: reload drains stale approved/blocked native prehooks behind one 
     async function startHeld(id: string, block: boolean) {
       const approval = { entered: deferred<void>(), release: deferred<void>(), block };
       approvals.set(`${id}/1`, approval);
-      const call = { type: 'toolCall', name: 'victim', id, arguments: { __background__: 'yes' } } as ToolCall;
+      const call = { type: 'toolCall', name: 'victim', id, arguments: { __meantime__: 'background' } } as ToolCall;
       const assistant = { role: 'assistant', content: [call], stopReason: 'toolUse', timestamp: 0 } as AssistantMessage;
       session.agent.state.messages.push(assistant);
       await session.extensionRunner.emit({ type: 'tool_execution_start', toolCallId: id, toolName: 'victim', args: call.arguments });
@@ -317,7 +317,7 @@ test('real SDK: native baseline = managed foreground = finalized detached output
       const id = mode;
       const raw = { n: '2', mode };
       const native = await baseline.call('victim', raw, id);
-      const foreground = await managed.call('victim', { ...raw, __background__: 'no' }, id);
+      const foreground = await managed.call('victim', { ...raw, __meantime__: 'foreground' }, id);
       assert.deepEqual(foreground.result, { ...native.result, isError: native.isError }, mode);
       assert.equal(foreground.isError, native.isError);
       clean(foreground.result);
@@ -331,7 +331,7 @@ test('real SDK: native baseline = managed foreground = finalized detached output
       for (const kind of ['pre', 'last-pre', 'execute', 'post', 'last-post']) assert.equal(count(managed, kind, id), 1, `${mode}/${kind}`);
       const detachedId = `bg-${mode}`;
       const backgroundGate = deferred<void>(); managed.gates.set(detachedId, backgroundGate);
-      const detached = await managed.call('victim', { ...raw, __background__: 'yes' }, detachedId);
+      const detached = await managed.call('victim', { ...raw, __meantime__: 'background' }, detachedId);
       assert.equal((detached.result.structuredContent as any).result_available, false);
       backgroundGate.resolve();
       const stored = await managed.retained(detachedId);
@@ -352,7 +352,7 @@ test('real SDK: native baseline = managed foreground = finalized detached output
 
     const gate = deferred<void>(); managed.gates.set('detached', gate);
     const outer = new AbortController();
-    const handle = await managed.call('victim', { n: '2', mode: 'late-nested', __background__: 'yes' }, 'detached', outer.signal);
+    const handle = await managed.call('victim', { n: '2', mode: 'late-nested', __meantime__: 'background' }, 'detached', outer.signal);
     assert.equal((handle.result.structuredContent as any).result_available, false);
     assert.equal(count(managed, 'post', 'detached'), 0);
     assert.notEqual(managed.signals.get('detached'), outer.signal);
@@ -366,7 +366,7 @@ test('real SDK: native baseline = managed foreground = finalized detached output
     assert.equal(count(managed, 'post', 'detached/1'), 1);
 
     const nativeBash = await baseline.call('bash', { command: "printf 'RAW_'\"PRIVATE_TOKEN\"" }, 'bash-native');
-    const bash = await managed.call('bash', { command: "printf 'RAW_'\"PRIVATE_TOKEN\"", __background__: 'yes' }, 'bash-detached');
+    const bash = await managed.call('bash', { command: "printf 'RAW_'\"PRIVATE_TOKEN\"", __meantime__: 'background' }, 'bash-detached');
     clean(bash);
     await until(() => managed.notices.length > 0);
     const saved = await managed.retained('bash-detached');
@@ -393,7 +393,7 @@ test('real SDK: same-name extension bash/powershell follow filters; native shell
       assert.equal(excluded.session.getToolDefinition(toolName), excluded.definition);
       assert.equal(excluded.definition.execute, excluded.origin.execute, 'excluded execute is untouched');
       assert.equal(excluded.definition.parameters, excluded.origin.parameters, 'excluded schema is untouched');
-      assert.equal(Object.hasOwn((excluded.definition.parameters as any).properties, '__background__'), false);
+      assert.equal(Object.hasOwn((excluded.definition.parameters as any).properties, '__meantime__'), false);
       assert.equal(excluded.managed().includes(toolName), false);
       const result = await excluded.invoke({ marker: 'excluded' });
       assert.match(JSON.stringify(result.result.content), /EXTENSION excluded/);
@@ -406,9 +406,9 @@ test('real SDK: same-name extension bash/powershell follow filters; native shell
       assert.equal(included.session.getToolDefinition(toolName), included.definition);
       assert.notEqual(included.definition.execute, included.origin.execute);
       assert.notEqual(included.definition.parameters, included.origin.parameters);
-      assert.deepEqual((included.definition.parameters as any).properties.__background__, { type: 'string', enum: ['auto', 'yes', 'no'] });
+      assert.deepEqual((included.definition.parameters as any).properties.__meantime__.enum, ['auto', 'foreground', 'background']);
       assert.ok(included.managed().includes(toolName));
-      const result = await included.invoke({ marker: 'included', __background__: 'no' });
+      const result = await included.invoke({ marker: 'included', __meantime__: 'foreground' });
       assert.match(JSON.stringify(result.result.content), /EXTENSION included/);
       assert.deepEqual(included.executions, [{ marker: 'included' }], 'business args keep control outside the definition');
       assert.deepEqual(included.errors, []);
@@ -419,7 +419,7 @@ test('real SDK: same-name extension bash/powershell follow filters; native shell
       const info = native.session.getAllTools().find(t => t.name === toolName)!;
       assert.equal(info.sourceInfo?.path, `builtin:${toolName}`);
       assert.ok(native.managed().includes(toolName), `native ${toolName} is unconditional`);
-      assert.ok(Object.hasOwn((native.session.getToolDefinition(toolName)!.parameters as any).properties, '__background__'));
+      assert.ok(Object.hasOwn((native.session.getToolDefinition(toolName)!.parameters as any).properties, '__meantime__'));
       assert.deepEqual(native.errors, []);
     } finally { await native.close(); }
   }
@@ -435,7 +435,7 @@ test('real SDK: wait keeps array, string, primitive and task-bearing native deta
       const foreground = await h.call('shapes', { shape }, `fg-${shape}`);
       assert.deepEqual(foreground.result.details, native, `${shape}: native details are legal JSON`);
       const gate = deferred<void>(); h.gates.set(`bg-${shape}`, gate);
-      const handle = await h.call('shapes', { shape, __background__: 'yes' }, `bg-${shape}`);
+      const handle = await h.call('shapes', { shape, __meantime__: 'background' }, `bg-${shape}`);
       assert.equal(handle.isError, false);
       assert.equal((handle.result.structuredContent as { result_available: boolean }).result_available, false);
       gate.resolve();
@@ -464,7 +464,7 @@ test('real SDK: direct runToolCall needs no start event; before bridge restores 
   try {
     const foreground = await h.call('victim', JSON.stringify({ n: '2', mode: 'normal' }), 'direct-json', undefined, false);
     assert.match(JSON.stringify(foreground.result), /FINAL REDACTED/);
-    const handle = await h.call('victim', { n: '2', mode: 'normal', __background__: 'yes' }, 'without-start', undefined, false);
+    const handle = await h.call('victim', { n: '2', mode: 'normal', __meantime__: 'background' }, 'without-start', undefined, false);
     assert.equal((handle.result.structuredContent as any).result_available, false, 'raw background intent survives validation without a start event');
     assert.equal(count(h, 'post', 'without-start'), 0);
     gate.resolve();
@@ -503,9 +503,9 @@ test('real SDK core loop: public starts precede repair; foreground/detached hook
     assert.equal(Object.hasOwn(h.session, '_beforeToolCall'), true, 'one generation-local before bridge');
     for (const [id, raw] of [
       ['core-json', JSON.stringify({ n: '2', mode: 'normal' })],
-      ['core-fg', { n: '2', mode: 'nested', __background__: 'no' }],
-      ['core-bg', { n: '2', mode: 'nested', __background__: 'yes' }],
-      ['core-denied', { n: '2', mode: 'late-blocked', __background__: 'yes' }],
+      ['core-fg', { n: '2', mode: 'nested', __meantime__: 'foreground' }],
+      ['core-bg', { n: '2', mode: 'nested', __meantime__: 'background' }],
+      ['core-denied', { n: '2', mode: 'late-blocked', __meantime__: 'background' }],
     ] as const) {
       const gate = id === 'core-bg' ? deferred<void>() : undefined;
       if (gate) h.gates.set(`${id}/1`, gate);
@@ -537,19 +537,19 @@ test('real SDK core loop: public starts precede repair; foreground/detached hook
 test('real SDK: native denial, invalid arguments, admission failure and cooperative cancellation', async () => {
   const h = await sdk(true, 1);
   try {
-    const blocked = await h.call('victim', { n: '2', mode: 'blocked', __background__: 'yes' }, 'blocked');
+    const blocked = await h.call('victim', { n: '2', mode: 'blocked', __meantime__: 'background' }, 'blocked');
     assert.equal(blocked.isError, true); assert.equal(count(h, 'execute', 'blocked'), 0); assert.equal(count(h, 'post', 'blocked'), 0);
     assert.equal(h.tasks().length, 0);
-    const lateBlocked = await h.call('victim', { n: '2', mode: 'late-blocked', __background__: 'yes' }, 'late-blocked');
+    const lateBlocked = await h.call('victim', { n: '2', mode: 'late-blocked', __meantime__: 'background' }, 'late-blocked');
     assert.match(JSON.stringify(lateBlocked.result), /late native denial/);
     assert.equal(lateBlocked.isError, true);
     for (const kind of ['execute', 'post']) assert.equal(count(h, kind, 'late-blocked'), 0);
     assert.equal(count(h, 'last-pre', 'late-blocked'), 1);
     const invalid = await h.call('victim', { n: '2', mode: 'normal', extra: true }, 'invalid');
     assert.equal(invalid.isError, true); assert.equal(count(h, 'pre', 'invalid'), 0); assert.equal(h.tasks().length, 0);
-    const handle = await h.call('victim', { n: '2', mode: 'cancel', __background__: 'yes' }, 'cancel');
+    const handle = await h.call('victim', { n: '2', mode: 'cancel', __meantime__: 'background' }, 'cancel');
     assert.equal((handle.result.structuredContent as any).result_available, false);
-    const rejected = await h.call('victim', { n: '2', mode: 'normal', __background__: 'yes' }, 'capacity');
+    const rejected = await h.call('victim', { n: '2', mode: 'normal', __meantime__: 'background' }, 'capacity');
     assert.equal(rejected.isError, true); assert.equal(count(h, 'execute', 'capacity'), 0);
     assert.equal(count(h, 'post', 'capacity'), 1, 'failed admission retains native outer finalization');
     assert.match(JSON.stringify(rejected.result), /FINAL REDACTED/);
@@ -589,14 +589,14 @@ test('real SDK: same-owner replacement, hidden/restored spread, metadata and own
     assert.equal(count(h, 'pre', 'obsolete'), 0);
     // The old permission handlers mutate n but are intentionally not rerun by
     // the carrier; the replacement schema is validated before that mutation.
-    await h.call('victim', { replacement: true, __background__: 'no' }, 'replacement');
+    await h.call('victim', { replacement: true, __meantime__: 'foreground' }, 'replacement');
     assert.equal(replacements, 1);
     const hidden = { ...replacement, exposure: 'hidden' as const };
     h.owner.registerTool(hidden);
     assert.equal((h.plugin!.inspect() as any).managed.includes('victim'), false);
     h.owner.registerTool({ ...hidden, exposure: 'direct' });
     assert.equal((h.plugin!.inspect() as any).managed.includes('victim'), true);
-    await h.call('victim', { replacement: true, __background__: 'no' }, 'restored');
+    await h.call('victim', { replacement: true, __meantime__: 'foreground' }, 'restored');
     assert.equal(replacements, 2, 'spread decorated definitions do not recurse');
     const current = h.session.getToolDefinition('victim')!;
     assert.equal(current.prepareLoadout, prepareLoadout);
@@ -613,7 +613,7 @@ test('real SDK: same-owner replacement, hidden/restored spread, metadata and own
 test('real SDK: weak result fence isolates overlapping reused object IDs; unmanaged primitive/array inputs pass through', async () => {
   const h = await sdk(true);
   try {
-    for (const [name, args] of [['primitive', 'valid string'], ['array', [1, 2]], ['unmanaged', { __background__: 'business-value' }]] as const) {
+    for (const [name, args] of [['primitive', 'valid string'], ['array', [1, 2]], ['unmanaged', { __meantime__: 'business-value' }]] as const) {
       assert.equal((await h.call(name, args, name)).isError, false);
       assert.equal(count(h, 'exotic', name), 1);
       assert.equal(count(h, 'post', name), 1);
@@ -641,11 +641,11 @@ test('real SDK: noncooperative retired job cannot enter successor hooks or neste
   const h = await sdk(true);
   try {
     const gate = deferred<void>(); h.gates.set('old', gate);
-    await h.call('victim', { n: '2', mode: 'old', __background__: 'yes' }, 'old');
+    await h.call('victim', { n: '2', mode: 'old', __meantime__: 'background' }, 'old');
     // Unlike old's deferred dispatch, this unmanaged child enters the native
     // pipeline while its managed producer still belongs to the live generation.
     const childGate = deferred<void>(); h.gates.set('active-old/1', childGate);
-    await h.call('victim', { n: '2', mode: 'nested', __background__: 'yes' }, 'active-old');
+    await h.call('victim', { n: '2', mode: 'nested', __meantime__: 'background' }, 'active-old');
     assert.equal(count(h, 'child', 'active-old/1'), 1);
     assert.equal(count(h, 'pre', 'active-old/1'), 1);
     assert.equal(count(h, 'post', 'active-old/1'), 0);
@@ -665,7 +665,7 @@ test('real SDK: noncooperative retired job cannot enter successor hooks or neste
     assert.equal(count(h, 'post', 'active-old'), 0);
     assert.equal(count(h, 'child', 'active-old/1'), 1, 'no duplicate child effect');
     assert.equal(h.notices.length, 0);
-    const fresh = await h.call('victim', { n: '2', mode: 'normal', __background__: 'no' }, 'fresh');
+    const fresh = await h.call('victim', { n: '2', mode: 'normal', __meantime__: 'foreground' }, 'fresh');
     assert.match(JSON.stringify(fresh.result), /FINAL REDACTED/);
     assert.equal(count(h, 'execute', 'fresh'), 1);
     assert.equal(count(h, 'post', 'fresh'), 1);

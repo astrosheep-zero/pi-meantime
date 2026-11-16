@@ -53,9 +53,9 @@ async function fixture(workCount = 1, hooks: Hooks = {}) {
           void (async () => {
             await hooks.request?.(number, options?.signal);
             const calls: ToolCall[] = hooks.calls?.(number) ?? (number === 1
-              ? Array.from({ length: workCount }, (_, i) => ({ type: 'toolCall', id: `work-${i}`, name: 'notification_work', arguments: { __background__: 'yes' } }))
+              ? Array.from({ length: workCount }, (_, i) => ({ type: 'toolCall', id: `work-${i}`, name: 'notification_work', arguments: { __meantime__: 'background' } }))
               : number === 2 && hooks.front
-                ? [{ type: 'toolCall', id: 'front', name: 'notification_front', arguments: { __background__: 'no' } }]
+                ? [{ type: 'toolCall', id: 'front', name: 'notification_front', arguments: { __meantime__: 'foreground' } }]
                 : []);
             const message: AssistantMessage = {
               role: 'assistant', api: model.api, provider: model.provider, model: model.id,

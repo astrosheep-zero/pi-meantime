@@ -34,15 +34,15 @@ test('one original name, schema-preserving control and a single shared execution
     assert.equal(original.description, 'Fixture mcp__fixture');
     assert.deepEqual(original.parameters.required, ['q']);
     assert.equal(original.parameters.additionalProperties, false);
-    assert.deepEqual((original.parameters.properties as Record<string, unknown>).__background__, { type: 'string', enum: ['auto', 'yes', 'no'] });
+    assert.deepEqual(((original.parameters.properties as Record<string, unknown>).__meantime__ as Record<string, unknown>).enum, ['auto', 'foreground', 'background']);
     const registrations = h.pi.registrations;
     for (let i = 0; i < 10; i++) h.pi.refresh();
     assert.equal(h.pi.registrations, registrations, 'no registration or reconciliation feedback loop');
     const event = { type: 'before_agent_start' as const, systemPromptOptions: { sections: {} as Record<string, string> } };
     await h.pi.emit('before_agent_start', event);
     assert.match(event.systemPromptOptions.sections.meantime!, /"auto" \(default; moves to background if not finished in time\)/);
-    assert.match(event.systemPromptOptions.sections.meantime!, /"yes" \(run in background\)/);
-    assert.match(event.systemPromptOptions.sections.meantime!, /"no" \(stay in foreground\)/);
+    assert.match(event.systemPromptOptions.sections.meantime!, /"background" \(run in background\)/);
+    assert.match(event.systemPromptOptions.sections.meantime!, /"foreground" \(stay in foreground\)/);
     assert.match(event.systemPromptOptions.sections.meantime!, /Background tasks notify automatically when done/);
     assert.doesNotMatch(JSON.stringify(h.pi.getAllTools()) + JSON.stringify(event), /_mt/);
   } finally { await h.close(); }
@@ -57,7 +57,7 @@ test('codemode/deferred original definitions retain exposure, source, metadata a
     effects++; seen.push(args); return ok(exposure).result;
   }, { exposure, namespace: { name: 'fixture' }, sourceInfo: { path: '/owner' }, annotations: { readOnlyHint: true },
     parameters: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'], additionalProperties: false },
-    prepareArguments(raw) { prepares++; assert.ok(typeof raw === 'object'); assert.equal('__background__' in raw!, false); return { ...raw as object, n: 2 }; },
+    prepareArguments(raw) { prepares++; assert.ok(typeof raw === 'object'); assert.equal('__meantime__' in raw!, false); return { ...raw as object, n: 2 }; },
   }));
   const h = await setup(tools);
   h.pi.on('tool_call', event => { if (event.toolName.startsWith('mcp__')) { checks++; event.input.extra = 'permission mutation'; } });
@@ -66,7 +66,7 @@ test('codemode/deferred original definitions retain exposure, source, metadata a
       assert.ok(!h.pi.modelTools().includes(tool.name));
       assert.ok(h.pi.callable().includes(tool));
       assert.equal(tool.namespace?.name, 'fixture'); assert.equal(tool.sourceInfo?.path, '/owner');
-      const result = await h.pi.call(tool.name, { n: 'repaired', __background__: 'no' });
+      const result = await h.pi.call(tool.name, { n: 'repaired', __meantime__: 'foreground' });
       assert.equal(result.isError, false);
     }
     assert.equal(prepares, 2); assert.equal(checks, 2); assert.equal(effects, 2);
@@ -86,11 +86,11 @@ test('owner replacement, hidden/restored spreads and incompatible schemas reconc
     assert.equal((await h.pi.call(name, {})).isError, true);
     h.pi.registerTool({ ...h.pi.definitions.get(name)!, exposure: 'direct' });
     assert.equal((await h.pi.call(name, { q: 'x' })).isError, false, 'copied execute unwraps rather than recurring');
-    h.pi.registerTool(basicTool(name, undefined, { parameters: { type: 'object', allOf: [] } }));
-    assert.deepEqual(h.pi.definitions.get(name)!.parameters, { type: 'object', allOf: [] });
+    h.pi.registerTool(basicTool(name, undefined, { parameters: { type: 'object', $dynamicRef: '#node' } }));
+    assert.deepEqual(h.pi.definitions.get(name)!.parameters, { type: 'object', $dynamicRef: '#node' });
     assert.match(h.pi.uiMessages.at(-1)!, /Unsupported/);
     const late = basicTool('mcp__late'); h.pi.registerTool(late);
-    assert.ok((late.parameters.properties as Record<string, unknown>).__background__);
+    assert.ok((late.parameters.properties as Record<string, unknown>).__meantime__);
     assert.equal((await h.pi.call(late.name, {})).isError, false);
   } finally { await h.close(); }
 });
@@ -98,7 +98,7 @@ test('owner replacement, hidden/restored spreads and incompatible schemas reconc
 test('model-only, hidden, sequential, excluded and conflicting tools stay native', async () => {
   const tools = [basicTool('mcp__seq', undefined, { executionMode: 'sequential' }),
     basicTool('mcp__ask', undefined, { exposure: 'model-only' }), basicTool('mcp__hidden', undefined, { exposure: 'hidden' }),
-    basicTool('write'), basicTool('mcp__collision', undefined, { parameters: { type: 'object', properties: { __background__: { type: 'number' } } } })];
+    basicTool('write'), basicTool('mcp__collision', undefined, { parameters: { type: 'object', properties: { __meantime__: { type: 'number' } } } })];
   const executes = tools.map(t => t.execute), schemas = tools.map(t => t.parameters);
   const h = await setup(tools, { exclude: ['write'] });
   try { tools.forEach((tool, i) => { assert.equal(tool.execute, executes[i]); assert.equal(tool.parameters, schemas[i]); }); }
@@ -114,16 +114,16 @@ test('defaults manage external tools by source, including Square, MCP and native
     basicTool('mcp__ide__query', undefined, { sourceInfo: { path: 'builtin:mcp' } }), basicTool('custom_tool')];
   const h = await setup([...native, powershell, ...external]);
   try {
-    const managed = (tool: Tool) => Object.hasOwn(tool.parameters.properties ?? {}, '__background__');
+    const managed = (tool: Tool) => Object.hasOwn(tool.parameters.properties ?? {}, '__meantime__');
     for (const tool of native) assert.equal(managed(tool), false, tool.name);
     for (const tool of external) assert.ok(managed(tool), tool.name);
     assert.ok(managed(h.pi.getToolDefinition('bash')!));
     assert.ok(managed(powershell), 'native powershell is managed');
-    const psHandle = snapshot(await h.pi.call('powershell', { command: 'Write-Output hi', __background__: 'yes' }));
+    const psHandle = snapshot(await h.pi.call('powershell', { command: 'Write-Output hi', __meantime__: 'background' }));
     assert.equal(psHandle.tool, 'powershell');
     assert.equal(psHandle.kind, 'bash');
     assert.equal(psHandle.command, 'Write-Output hi');
-    const handle = await h.pi.call('square_catch', { __background__: 'yes' });
+    const handle = await h.pi.call('square_catch', { __meantime__: 'background' });
     assert.equal(snapshot(handle).tool, 'square_catch');
     const replacement = basicTool('read', undefined, { sourceInfo: { path: '/custom/read.ts' } });
     h.pi.registerTool(replacement);
@@ -138,7 +138,7 @@ test('all permissions finish before admission; denied and invalid calls start no
   const h = await setup([basicTool('mcp__guarded', async () => { effects++; return ok().result; })]);
   h.pi.on('tool_call', async event => { if (event.toolName === 'mcp__guarded') { entered.resolve(); await approval.promise; return { block: true, reason: 'denied' }; } });
   try {
-    const call = h.pi.call('mcp__guarded', { __background__: 'yes' }); await entered.promise;
+    const call = h.pi.call('mcp__guarded', { __meantime__: 'background' }); await entered.promise;
     await h.pi.commands.get('meantime')!('detach', h.pi.ctx);
     assert.deepEqual((h.instance.inspect() as { tasks: unknown[] }).tasks, []);
     assert.equal(effects, 0); approval.resolve();
@@ -153,7 +153,7 @@ test('detached finalized results feed wait, completion tail and native renderer 
   const h = await setup([basicTool('mcp__slow', () => { effects++; return work.promise; }), basicTool('local_fast')]);
   h.pi.after.push((name, result) => { if (name !== 'mcp__slow') return result; posts++; return { ...result, content: [{ type: 'text', text: 'FINAL' }], details: { safe: true }, structuredContent: { safe: true } }; });
   try {
-    const handle = await h.pi.call('mcp__slow', { __background__: 'yes' }); const task = snapshot(handle);
+    const handle = await h.pi.call('mcp__slow', { __meantime__: 'background' }); const task = snapshot(handle);
     assert.equal(task.delivery, 'background'); assert.equal(posts, 0, 'handle bypasses original result hooks');
     assert.equal((await h.pi.call('local_fast', {})).isError, false);
     work.resolve(ok('SECRET').result); await until(() => h.pi.notifications.length === 1);
@@ -171,7 +171,7 @@ for (const trigger of ['timeout', 'steer', 'custom', 'shortcut', 'command'] as c
   const work = deferred<Result>(); let signal: AbortSignal | undefined;
   const h = await setup([basicTool('mcp__slow', (_id, _args, s) => { signal = s; return work.promise; })], { autoDetachMs: 10 });
   try {
-    const running = h.pi.call('mcp__slow', trigger === 'timeout' ? {} : { __background__: 'no' }); await until(() => !!signal);
+    const running = h.pi.call('mcp__slow', trigger === 'timeout' ? {} : { __meantime__: 'foreground' }); await until(() => !!signal);
     if (trigger !== 'timeout') {
       await sleep(20); assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks[0]!.delivery, 'foreground');
       if (trigger === 'steer') {
@@ -194,7 +194,7 @@ test('custom-message steer detaches only for steering delivery that can trigger 
   let now = 1000; t.mock.method(performance, 'now', () => now);
   const work = deferred<Result>(); const h = await setup([basicTool('mcp__slow', () => work.promise)]);
   try {
-    const running = h.pi.call('mcp__slow', { __background__: 'no' });
+    const running = h.pi.call('mcp__slow', { __meantime__: 'foreground' });
     await until(() => h.pi.trace.some(t => t.type === 'execute' && t.name === 'mcp__slow'));
     await h.pi.sendCustomMessage({ customType: 'ext', content: 'idle', display: true }, { deliverAs: 'steer', triggerTurn: true });
     assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks[0]!.delivery, 'foreground');
@@ -252,7 +252,7 @@ for (const trigger of ['steer', 'custom', 'shortcut', 'command'] as const) test(
   const work = deferred<Result>(); let signal: AbortSignal | undefined;
   const h = await setup([basicTool('mcp__slow', (_id, _args, s) => { signal = s; return work.promise; })]);
   try {
-    const { id } = snapshot(await h.pi.call('mcp__slow', { __background__: 'yes' }));
+    const { id } = snapshot(await h.pi.call('mcp__slow', { __meantime__: 'background' }));
     const baseline = await h.pi.call('meantime', { action: 'wait', ids: [id], timeout: 0 });
     const waiting = h.pi.call('meantime', { action: 'wait', ids: [id], timeout: 600 });
     await until(() => h.pi.trace.filter(t => t.type === 'execute' && t.name === 'meantime').length === 2);
@@ -290,10 +290,10 @@ test('global sequential and print modes never detach; explicit yes fails before 
   const h = await setup([basicTool('mcp__one', async () => { effects++; return ok().result; })]);
   try {
     h.pi.sequentialNested = true;
-    assert.equal((await h.pi.call('mcp__one', { __background__: 'yes' })).isError, true); assert.equal(effects, 0);
+    assert.equal((await h.pi.call('mcp__one', { __meantime__: 'background' })).isError, true); assert.equal(effects, 0);
     assert.equal((await h.pi.call('mcp__one', {})).isError, false);
     h.pi.sequentialNested = false; h.pi.ctx = { ...h.pi.ctx, mode: 'print' };
-    assert.equal((await h.pi.call('mcp__one', { __background__: 'yes' })).isError, true); assert.equal(effects, 1);
+    assert.equal((await h.pi.call('mcp__one', { __meantime__: 'background' })).isError, true); assert.equal(effects, 1);
     assert.equal((await h.pi.call('mcp__one', {})).isError, false);
   } finally { await h.close(); }
 });
@@ -310,7 +310,7 @@ test('wait previews show native single and batch bodies, while handle cards reta
     assert.equal(managed.renderResult!(ok().result, { expanded: false, isPartial: false }, theme, {} as Parameters<Render>[3]), native);
     assert.equal(resolve('read', () => undefined), undefined);
     const handles = [];
-    for (let i = 0; i < 2; i++) handles.push(await h.pi.call('mcp__preview', { __background__: 'yes' }));
+    for (let i = 0; i < 2; i++) handles.push(await h.pi.call('mcp__preview', { __meantime__: 'background' }));
     const ids = handles.map(out => snapshot(out).id);
     assert.match(managed.renderResult!(handles[0]!.result, { expanded: false, isPartial: false }, theme, {} as Parameters<Render>[3]).render(200).map(line => line.trimEnd()).join('\n'), /● running in background$/,
       'the call header already carries the command, so the handle line stays compact');
@@ -349,7 +349,7 @@ test('wait keeps every JSON-valid native details value behind one control envelo
   try {
     for (const [shape, native] of shapes) {
       const gate = deferred<Result>(); gates.set(shape, gate);
-      const task = snapshot(await h.pi.call('mcp__t__shape', { shape, __background__: 'yes' }));
+      const task = snapshot(await h.pi.call('mcp__t__shape', { shape, __meantime__: 'background' }));
       gate.resolve({ content: [{ type: 'text', text: `SHAPE ${shape}` }], details: native });
       const wait = await h.pi.call('meantime', { action: 'wait', ids: [task.id], timeout: 1000 });
       const details = wait.result.details as Record<string, unknown>;
@@ -376,7 +376,7 @@ test('one user detach releases simultaneous batch and cancel grace waits with ti
   h.pi.ctx.isIdle = () => false;
   try {
     const ids: string[] = [];
-    for (const name of ['a', 'b', 'c']) ids.push(snapshot(await h.pi.call(`mcp__t__${name}`, { __background__: 'yes' })).id);
+    for (const name of ['a', 'b', 'c']) ids.push(snapshot(await h.pi.call(`mcp__t__${name}`, { __meantime__: 'background' })).id);
     a.resolve(ok('A settled').result);
     await until(() => (h.instance.inspect() as { tasks: Snapshot[] }).tasks.some(t => t.id === ids[0] && !t.localRunning));
     const batch = h.pi.call('meantime', { action: 'wait', ids: ids.slice(0, 2), mode: 'all', timeout: 600 }, caller.signal);
@@ -407,7 +407,7 @@ test('management results are paginated rather than dumping the full registry int
   const h = await setup([basicTool('mcp__t__one', async () => { await sleep(10); return ok().result; })]);
   try {
     for (let i = 0; i < 12; i++) {
-      await h.pi.call('mcp__t__one', { __background__: 'yes' });
+      await h.pi.call('mcp__t__one', { __meantime__: 'background' });
       await until(() => TaskRuntime.liveProducerCount() === 0);
     }
     const page = await h.pi.call('meantime', { action: 'list', limit: 5 });
@@ -428,7 +428,7 @@ test('wait is the single result path, with immediate reads and fractional second
     assert.equal('timeout_ms' in schema.properties, false);
     assert.equal('id' in schema.properties, false);
     assert.equal(schema.additionalProperties, false);
-    const { id } = snapshot(await h.pi.call('mcp__t__slow', { __background__: 'yes' }));
+    const { id } = snapshot(await h.pi.call('mcp__t__slow', { __meantime__: 'background' }));
     for (const action of ['status', 'result', 'unknown']) {
       assert.equal((await h.pi.call('meantime', { action, ids: [id] })).isError, true);
     }
@@ -453,8 +453,8 @@ test('multi-task wait exposes settled and pending tasks, validates ids, and shar
   const a = deferred<Result>(), b = deferred<Result>();
   const h = await setup([basicTool('mcp__t__a', () => a.promise), basicTool('mcp__t__b', () => b.promise)]);
   try {
-    const first = snapshot(await h.pi.call('mcp__t__a', { __background__: 'yes' }));
-    const second = snapshot(await h.pi.call('mcp__t__b', { __background__: 'yes' }));
+    const first = snapshot(await h.pi.call('mcp__t__a', { __meantime__: 'background' }));
+    const second = snapshot(await h.pi.call('mcp__t__b', { __meantime__: 'background' }));
     const immediate = await Promise.race([
       h.pi.call('meantime', { action: 'wait', ids: [first.id, second.id], timeout: 0 }),
       sleep(0).then(() => { throw new Error('immediate multi-task read blocked'); }),
@@ -503,7 +503,7 @@ test('multi-task wait shares its text budget for Bash and MCP, reports omission,
         const args = tool === 'bash'
           ? { command: `sleep 0.1; node -e 'process.stdout.write("${letter}".repeat(24000))'` }
           : {};
-        handles.push(snapshot(await h.pi.call(tool, { ...args, __background__: 'yes' })));
+        handles.push(snapshot(await h.pi.call(tool, { ...args, __meantime__: 'background' })));
       }
       work.resolve(ok('M'.repeat(24000)).result);
       const all = await h.pi.call('meantime', { action: 'wait', ids: handles.map(t => t.id), mode: 'all' });
@@ -531,7 +531,7 @@ test('real shell fixture runs, can detach without a second spawn, and result is 
   const h = await setup();
   try {
     const command = `node -e 'setTimeout(()=>console.log("SHELL_DONE"),80)'\n# ${'long comment '.repeat(20)}`;
-    const out = await h.pi.call('bash', { command, __background__: 'yes' });
+    const out = await h.pi.call('bash', { command, __meantime__: 'background' });
     const task = snapshot(out); assert.equal(task.state, 'running');
     // Structured UI data preserves the exact command; prose stays bounded.
     assert.equal(task.command, command);
@@ -581,7 +581,7 @@ test('short management receipts retain structured data and cancellation semantic
   const h = await setup([basicTool('mcp__t__receipt', () => pending.promise)]);
   const text = (result: Result) => result.content.filter(b => b.type === 'text').map(b => b.text).join('\n');
   try {
-    const handle = await h.pi.call('mcp__t__receipt', { __background__: 'yes' });
+    const handle = await h.pi.call('mcp__t__receipt', { __meantime__: 'background' });
     const task = snapshot(handle);
     assert.equal(text(handle.result), `Meantime ${task.id} running in background.`);
     assert.ok(!text(handle.result).includes('status/result/cancel'));

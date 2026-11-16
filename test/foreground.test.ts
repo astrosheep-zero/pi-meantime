@@ -26,14 +26,14 @@ test('foreground bash executes the saved native definition and finalizes native 
     assert.deepEqual(bash.constrainedSampling, base.constrainedSampling);
     assert.deepEqual((bash.outputSchema as { anyOf: unknown[] }).anyOf[0], base.outputSchema);
     for (const command of ['printf hello', 'seq 1 3000', 'printf auto']) {
-      const output = await pi.call('bash', { command, ...(command === 'printf auto' ? {} : { __background__: 'no' }) });
+      const output = await pi.call('bash', { command, ...(command === 'printf auto' ? {} : { __meantime__: 'foreground' }) });
       assert.equal(output.isError, false);
       assert.deepEqual(output.result.content, nativeResult!.content);
       assert.deepEqual(output.result.details, nativeResult!.details);
       if (command.startsWith('seq')) assert.ok((nativeResult!.details as { truncation?: unknown }).truncation);
     }
     for (const args of [{ command: 'printf failure; exit 7' }, { command: 'sleep 1', timeout: 0.01 }]) {
-      const output = await pi.call('bash', { ...args, __background__: 'no' });
+      const output = await pi.call('bash', { ...args, __meantime__: 'foreground' });
       if (args.timeout) assert.ok(nativeError instanceof Error);
       else {
         assert.deepEqual(output.result.content, nativeResult!.content);
@@ -64,7 +64,7 @@ test('foreground same-name tool preserves hook output and images, with authorita
     for (const isError of [false, true]) {
       finalError = isError;
       original.isError = !isError;
-      const output = await pi.call('mcp__test__large', { __background__: 'no' });
+      const output = await pi.call('mcp__test__large', { __meantime__: 'foreground' });
       assert.deepEqual(output.result.content, original.content);
       assert.deepEqual(output.result.details, { hook: true });
       assert.deepEqual(output.result.structuredContent, original.structuredContent);

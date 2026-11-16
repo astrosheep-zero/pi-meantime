@@ -127,9 +127,9 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
         // chain passed. Keep its final mutations without validating again.
         const mode = !nativeCodemode && isRecord(frame.raw) ? splitControl(frame.raw).mode : 'auto';
         // Ordinary descendants belong to the whole script, not to a second
-        // observer. In particular mode:no alone would still detach on steer.
+        // observer. In particular mode:foreground alone would still detach on steer.
         const nestedRoot = frame.parent && scopes?.rootId(frame.parent);
-        if (nestedRoot && mode !== 'yes') return nativeExecute.call(definition, id, args, signal, update, ctx);
+        if (nestedRoot && mode !== 'background') return nativeExecute.call(definition, id, args, signal, update, ctx);
         if (nativeCodemode) scopes ??= codemodeScopes(session);
         const lease = nativeCodemode || nestedRoot ? scopes!.begin(id, nativeCodemode) : undefined;
         let view: Promise<Result>;

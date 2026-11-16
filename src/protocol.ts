@@ -8,7 +8,7 @@ import type { ToolResultMessage } from '@earendil-works/pi-ai';
 export type Json = Exclude<AgentToolResult<unknown>['structuredContent'], undefined>;
 // A checked object-shaped schema, after narrowing the SDK's general TSchema.
 export type Schema = Record<string, unknown>;
-export type Mode = 'auto' | 'yes' | 'no';
+export type Mode = 'auto' | 'foreground' | 'background';
 export type Exposure = 'direct' | 'model-only' | 'codemode' | 'deferred' | 'hidden';
 /** nestedCalls is retained completion metadata, not a rewritten transcript message. */
 export type Result = AgentToolResult<unknown> & {

@@ -51,7 +51,7 @@ const loader = new sdk.DefaultResourceLoader({ cwd: root, agentDir: root, settin
   noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
   // The bundled installed host supplies Jiti's virtual modules. The development
   // SDK's unbundled imports instead use its official inline factory API.
-  additionalExtensionPaths: base ? [fileURLToPath(new URL('../index.mjs', import.meta.url))] : [],
+  additionalExtensionPaths: base ? [fileURLToPath(new URL('../index.ts', import.meta.url))] : [],
   extensionFactories: [{ name: 'codemode', builtin: true, replaceable: true, factory: sdk.createCodemodeExtension() }, ...(!base ? [pi => {
     install(pi, { config: validateConfig(config), codemodeExecute: captureCodemodeExecute(pi, sdk.createCodemodeExtension) });
   }] : []), pi => {
@@ -211,9 +211,9 @@ try {
   }
   assert.equal(session.getSessionStats().tokens.input, 6);
 
-  // Manual command detaches only the root immediately, including a mode:no descendant.
+  // Manual command detaches only the root immediately, including a mode:foreground descendant.
   gate('command');
-  const commanded = await prompt('codemode', { code: 'const a=await tools.hold({key:"command",__background__:"no"}); return (await tools.second({value:a.value})).value;' }, 'manual-command');
+  const commanded = await prompt('codemode', { code: 'const a=await tools.hold({key:"command",__meantime__:"foreground"}); return (await tools.second({value:a.value})).value;' }, 'manual-command');
   await bounded(starts.get('command').promise, 'command child started');
   assert.equal(commanded.details.detachReason, 'shortcut');
   assert.equal((await control({ action: 'list' })).result.structuredContent.tasks.filter(t => t.localRunning).length, 1, 'no child observer/task');
@@ -254,7 +254,7 @@ try {
   mock.timers.enable({ apis: ['setTimeout'] });
   const tick = ms => { now += ms; mock.timers.tick(ms); };
   try {
-    const pending = prompt('codemode', { code: 'let local=1; try { const a=await tools.hold({key:"steer",__background__:"no"}); local+=a.value; const b=await tools.second({value:local}); return b.value; } finally { text("STEER_FINALLY_ONCE"); }' }, 'manual-steer').then(value => { steerReturned = true; return value; });
+    const pending = prompt('codemode', { code: 'let local=1; try { const a=await tools.hold({key:"steer",__meantime__:"foreground"}); local+=a.value; const b=await tools.second({value:local}); return b.value; } finally { text("STEER_FINALLY_ONCE"); }' }, 'manual-steer').then(value => { steerReturned = true; return value; });
     await bounded(starts.get('steer').promise, 'steer child started before deadline');
     await new Promise(resolve => setImmediate(resolve));
     tick(1000); await session.steer('repeated redirect', undefined, { source: 'rpc' });
@@ -284,7 +284,7 @@ try {
     const before = session.getSessionStats().tokens.input;
     const rootId = key === 'child' ? 'explicit' : 'unsafe-root-' + key;
     gate(key);
-    const observed = await prompt('codemode', { code: `const h=await tools.child({key:"${key}",__background__:"yes"}); return {child:h.task.id};` }, rootId);
+    const observed = await prompt('codemode', { code: `const h=await tools.child({key:"${key}",__meantime__:"background"}); return {child:h.task.id};` }, rootId);
     await bounded(starts.get(key).promise, key + ' child started');
     const rootResult = key === 'child' ? observed : (await control({ action: 'wait', ids: [taskId(observed)], timeout: 10 })).result;
     const output = rootResult.content.filter(b => b.type === 'text').map(b => b.text).join('');
@@ -333,7 +333,7 @@ try {
   // A finished foreground root is absent from tasks, but shutdown must still
   // cancel/drain its retained child scope before creating the successor runner.
   gate('shutdown-child');
-  const independent = await prompt('codemode', { code: 'return await tools.child({key:"shutdown-child",__background__:"yes"});' }, 'finished-root');
+  const independent = await prompt('codemode', { code: 'return await tools.child({key:"shutdown-child",__meantime__:"background"});' }, 'finished-root');
   assert.match(JSON.stringify(independent.content), /mt_/);
   await bounded(starts.get('shutdown-child').promise, 'finished-root child started');
   let reloaded = false;

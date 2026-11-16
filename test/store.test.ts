@@ -13,7 +13,7 @@ test('background wait keeps the native result object, blocks and controls; index
     const command = 'echo hello\n'.repeat(10_000), text = '\x1b[31m\x00' + '字'.repeat(20_000);
     const native = { content: [{ type: 'text' as const, text }, { type: 'image' as const, data: 'eA==', mimeType: 'image/png' }, { type: 'text' as const, text: 'tail' }],
       details: { original: true }, structuredContent: { native: 'data' } };
-    const view = await h.runtime.run({ tool: 'extension', kind: 'tool', command, callId: 'native', mode: 'yes', canDetach: true, execute: () => work.promise });
+    const view = await h.runtime.run({ tool: 'extension', kind: 'tool', command, callId: 'native', mode: 'background', canDetach: true, execute: () => work.promise });
     work.resolve({ result: native, isError: false });
     assert.strictEqual((await h.runtime.wait(view.task.id, 1000)).result, native);
     assert.equal(h.records.get(view.task.id)!.completion!.text, `${text}\ntail`);
@@ -35,7 +35,7 @@ test('native paths and exit codes survive recovery; pruning never deletes Pi fil
   try {
     for (const kind of ['bash', 'tool'] as const) {
       const work = deferred<Outcome>();
-      const handle = await h.runtime.run({ tool: kind, kind, callId: kind, mode: 'yes', canDetach: true, execute: () => work.promise });
+      const handle = await h.runtime.run({ tool: kind, kind, callId: kind, mode: 'background', canDetach: true, execute: () => work.promise });
       work.resolve({ result: { content: [{ type: 'text', text: 'native' }],
         details: { fullOutputPath: kind === 'bash' ? '/unused-fallback' : path },
         structuredContent: kind === 'bash' ? { exit_code: 7, full_output_path: path } : { native: true } }, isError: true });
@@ -48,7 +48,7 @@ test('native paths and exit codes survive recovery; pruning never deletes Pi fil
       } finally { await restored.close(); }
       h.runtime.published(kind); h.runtime.result(handle.task.id);
       const next = deferred<Outcome>();
-      const other = await h.runtime.run({ tool: kind, kind, callId: 'small', mode: 'yes', canDetach: true, execute: () => next.promise });
+      const other = await h.runtime.run({ tool: kind, kind, callId: 'small', mode: 'background', canDetach: true, execute: () => next.promise });
       next.resolve(ok()); await until(() => TaskRuntime.liveProducerCount() === 0);
       h.runtime.published('small'); h.runtime.result(other.task.id);
       assert.throws(() => h.runtime.get(handle.task.id), /No task/);

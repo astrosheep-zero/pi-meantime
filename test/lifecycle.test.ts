@@ -8,7 +8,7 @@ import { deferred, ok, runtimeHarness, sleep, until } from './helpers.ts';
 import type { Outcome } from '../src/protocol.ts';
 
 const run = (runtime: TaskRuntime, callId: string, work: Promise<Outcome>) => runtime.run({
-  tool: 'noncooperative', kind: 'tool', callId, mode: 'yes', canDetach: true, execute: () => work,
+  tool: 'noncooperative', kind: 'tool', callId, mode: 'background', canDetach: true, execute: () => work,
 });
 
 test('late text cannot establish an outcome without a bound completion index', async () => {
@@ -32,14 +32,14 @@ test('late text cannot establish an outcome without a bound completion index', a
 test('cancellation grace and shutdown both index an unfinished foreground handle once', async () => {
   const h = runtimeHarness({ autoDetachMs: 0 }); const cancelled = deferred<Outcome>(); const closing = deferred<Outcome>();
   try {
-    const wait = h.runtime.run({ tool: 'cancel', kind: 'tool', callId: 'cancel', mode: 'no', canDetach: true, execute: () => cancelled.promise });
+    const wait = h.runtime.run({ tool: 'cancel', kind: 'tool', callId: 'cancel', mode: 'foreground', canDetach: true, execute: () => cancelled.promise });
     await sleep(1); assert.equal(h.runtime.detachAll('steer'), 0);
     const task = h.runtime.tasks.get(h.runtime.list()[0]!.id)!; assert.ok(task.steerTimer);
     h.runtime.cancel(task.meta.id);
     assert.equal(task.steerTimer, undefined, 'cancel clears pending steer even while the producer ignores abort');
     const handle = await wait;
     assert.equal(handle.kind, 'handle'); assert.equal(h.records.size, 1);
-    const shutdownWait = h.runtime.run({ tool: 'close', kind: 'tool', callId: 'close', mode: 'no', canDetach: true, execute: () => closing.promise });
+    const shutdownWait = h.runtime.run({ tool: 'close', kind: 'tool', callId: 'close', mode: 'foreground', canDetach: true, execute: () => closing.promise });
     await sleep(1); // The producer has started before shutdown requests cancellation.
     assert.equal(h.runtime.detachAll('steer'), 0);
     const shutdownTask = [...h.runtime.tasks.values()].find(t => t.callId === 'close')!; assert.ok(shutdownTask.steerTimer);
@@ -55,7 +55,7 @@ test('failed index append keeps normal detach in the foreground without an uncau
   const h = runtimeHarness(); const work = deferred<Outcome>();
   const runtime = new TaskRuntime(h.config, { notify() {}, index() { throw new Error('disk full'); } });
   try {
-    const wait = runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'no', canDetach: true, execute: () => work.promise });
+    const wait = runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'foreground', canDetach: true, execute: () => work.promise });
     assert.equal(runtime.detachAll('shortcut'), 0);
     await sleep(5); assert.equal(runtime.list()[0]!.delivery, 'foreground');
     assert.match(runtime.list()[0]!.indexError!, /disk full/);
@@ -123,7 +123,7 @@ test('Pi session index survives tree navigation and resume, but a fork cannot ad
   const instance = install(pi, { config: h.config, connect: () => pi });
   try {
     await pi.emit('session_start', { type: 'session_start' });
-    const handle = await pi.call('mcp__test__late', { __background__: 'yes' });
+    const handle = await pi.call('mcp__test__late', { __meantime__: 'background' });
     const id = (handle.result.details as Snapshot).id, originalCtx = pi.ctx;
     assert.equal(pi.entries.length, 1);
     await pi.emit('session_tree', { type: 'session_tree' });

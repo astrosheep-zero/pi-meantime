@@ -28,7 +28,7 @@ function assertFull(command: string | undefined, raw: string, what: string): voi
 test('background handles carry the complete command in details and structuredContent', async () => {
   const h = await setup();
   try {
-    const handle = await h.pi.call('bash', { command: LONG_COMMAND, __background__: 'yes' });
+    const handle = await h.pi.call('bash', { command: LONG_COMMAND, __meantime__: 'background' });
     assert.equal(handle.isError, false);
     const task = snapshot(handle);
     assert.equal(task.delivery, 'background');
@@ -44,7 +44,7 @@ test('meantime wait streams an immediate partial snapshot of its targets', async
   const h = await setup();
   try {
     const command = `sleep 0.15\n${LONG_COMMAND.replace('echo second', 'sleep 0.4 && echo second')}`;
-    const handle = await h.pi.call('bash', { command, __background__: 'yes' });
+    const handle = await h.pi.call('bash', { command, __meantime__: 'background' });
     const task = snapshot(handle);
     const waiting = h.pi.call('meantime', { action: 'wait', ids: [task.id], timeout: 2 });
     await until(() => h.pi.updates.some(update => Array.isArray((update.details as { tasks?: unknown } | undefined)?.tasks)), 1000);
@@ -84,10 +84,10 @@ for (const ending of ['completion', 'timeout', 'abort', 'any', 'all', 'cancel', 
       return (await works[index]!.promise).result;
     }));
     try {
-      const first = snapshot(await h.pi.call('stream', { __background__: 'yes' }));
+      const first = snapshot(await h.pi.call('stream', { __meantime__: 'background' }));
       const many = ending === 'any' || ending === 'all' || ending === 'cancel-many';
       const ids = [first.id];
-      if (many) ids.push(snapshot(await h.pi.call('stream', { __background__: 'yes' })).id);
+      if (many) ids.push(snapshot(await h.pi.call('stream', { __meantime__: 'background' })).id);
       const caller = new AbortController();
       const cancel = ending === 'cancel' || ending === 'cancel-many';
       const waiting = h.pi.call('meantime', { action: cancel ? 'cancel' : 'wait', ids,
@@ -154,9 +154,9 @@ for (const ending of ['completion', 'timeout', 'abort', 'any', 'all', 'cancel', 
 test('multi-task waits preview both settled and pending snapshots', async () => {
   const h = await setup();
   try {
-    const quick = snapshot(await h.pi.call('bash', { command: `echo quick\necho ${'q'.repeat(160)}`, __background__: 'yes' }));
+    const quick = snapshot(await h.pi.call('bash', { command: `echo quick\necho ${'q'.repeat(160)}`, __meantime__: 'background' }));
     const slowRaw = `sleep 5\necho ${'s'.repeat(160)}`;
-    const slow = snapshot(await h.pi.call('bash', { command: slowRaw, __background__: 'yes' }));
+    const slow = snapshot(await h.pi.call('bash', { command: slowRaw, __meantime__: 'background' }));
     const outcome = await h.pi.call('meantime', { action: 'wait', ids: [quick.id, slow.id], timeout: 0.5 });
     const details = outcome.result.details as { tasks: Snapshot[]; pending: Snapshot[] };
     assert.ok(details.tasks.length >= 1, 'the quick task settled');
@@ -172,7 +172,7 @@ test('detached handles state why the handoff happened', async () => {
   const h = await setup();
   try {
     const text = (result: { content: { type: string; text?: string }[] }) => result.content.map(block => block.type === 'text' ? block.text : '').join('');
-    const explicit = await h.pi.call('bash', { command: 'sleep 5', __background__: 'yes' });
+    const explicit = await h.pi.call('bash', { command: 'sleep 5', __meantime__: 'background' });
     assert.equal(text(explicit.result), `Meantime ${snapshot(explicit).id} running in background.`);
 
     const pending = h.pi.call('bash', { command: 'sleep 5' });
@@ -197,7 +197,7 @@ test('completion notices carry the complete command in details.tasks', async () 
   const h = await setup();
   try {
     const raw = `echo started\necho ${'c'.repeat(200)}`;
-    const handle = await h.pi.call('bash', { command: raw, __background__: 'yes' });
+    const handle = await h.pi.call('bash', { command: raw, __meantime__: 'background' });
     assert.equal(snapshot(handle).delivery, 'background');
     await until(() => h.pi.notifications.length === 1, 4000);
     const details = h.pi.notifications[0]!.details as { tasks: { id: string; command?: string }[] };
@@ -216,8 +216,8 @@ test('waiting on failed tasks is a successful wait: failure stays in the observe
     return { content: [{ type: 'text', text: 'boom' }], details: undefined, structuredContent: { exit_code: 7 }, isError: true };
   }));
   try {
-    const first = snapshot(await h.pi.call('release', { __background__: 'yes' }));
-    const second = snapshot(await h.pi.call('release', { __background__: 'yes' }));
+    const first = snapshot(await h.pi.call('release', { __meantime__: 'background' }));
+    const second = snapshot(await h.pi.call('release', { __meantime__: 'background' }));
     gate.resolve();
     const settled = await h.pi.call('meantime', { action: 'wait', ids: [first.id, second.id], timeout: 2 });
     assert.equal(settled.isError, false, 'the wait call itself did not fail');
@@ -241,11 +241,11 @@ test('list receipts name the exit code when present and put running tasks first'
     return { content: [{ type: 'text', text: 'boom' }], details: undefined, structuredContent: { exit_code: 7 }, isError: true };
   }));
   try {
-    const failed = snapshot(await h.pi.call('release', { __background__: 'yes' }));
+    const failed = snapshot(await h.pi.call('release', { __meantime__: 'background' }));
     gate.resolve();
     const tasks = () => (h.instance.inspect() as unknown as { tasks: Snapshot[] }).tasks;
     await until(() => tasks().find(task => task.id === failed.id)?.state === 'failed');
-    const running = snapshot(await h.pi.call('bash', { command: 'sleep 5', __background__: 'yes' }));
+    const running = snapshot(await h.pi.call('bash', { command: 'sleep 5', __meantime__: 'background' }));
     const listed = await h.pi.call('meantime', { action: 'list' });
     const lines = listed.result.content.flatMap(block => block.type === 'text' ? block.text.split('\n') : []);
     assert.match(lines[0]!, new RegExp(running.id), 'a running task leads the list');
@@ -257,7 +257,7 @@ test('list receipts name the exit code when present and put running tasks first'
 test('list page details snapshots preserve commands while the runtime keeps the raw command', async () => {
   const h = await setup();
   try {
-    const handle = await h.pi.call('bash', { command: LONG_COMMAND, __background__: 'yes' });
+    const handle = await h.pi.call('bash', { command: LONG_COMMAND, __meantime__: 'background' });
     const listed = await h.pi.call('meantime', { action: 'list' });
     const tasks = (listed.result.details as unknown as { tasks: Snapshot[] }).tasks;
     const entry = tasks.find(task => task.id === snapshot(handle).id)!;

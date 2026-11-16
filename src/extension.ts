@@ -531,7 +531,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
   on('before_agent_start', async (event, ctx) => {
     if (live) {
       currentCtx = ctx; host?.refresh();
-      event.systemPromptOptions.sections.meantime = `Tools with ${CONTROL} accept: "auto" (default; ${config.autoDetachMs > 0 ? 'moves to background if not finished in time' : 'never detaches on a timer'}), "yes" (run in background), or "no" (stay in foreground). Background tasks notify automatically when done — do not re-run them. Do other work while they run; only call meantime(action="wait") when blocked on a result.`;
+      event.systemPromptOptions.sections.meantime = `Tools with ${CONTROL} accept: "auto" (default; ${config.autoDetachMs > 0 ? 'moves to background if not finished in time' : 'never detaches on a timer'}), "background" (run in background), or "foreground" (stay in foreground). Background tasks notify automatically when done — do not re-run them. Do other work while they run; only call meantime(action="wait") when blocked on a result.`;
       await delivery?.atBoundary(event.messageType === 'user');
     }
   });

@@ -60,7 +60,7 @@ if (sdk) {
           parameters: { type: 'object', properties: {} },
           async execute(_id, _args, _signal, _update, ctx) {
             assert.ok(!ctx.tools.some(t => t.name === 'meantime'), 'model-only meantime is not callable from nested tools');
-            const started = await ctx.executeTool('bash', { command: 'sleep 0.1; printf REAL_BACKGROUND_OK', __background__: 'yes' });
+            const started = await ctx.executeTool('bash', { command: 'sleep 0.1; printf REAL_BACKGROUND_OK', __meantime__: 'background' });
             assert.equal(started.result.structuredContent.result_available, false);
             return started.result;
           },
@@ -84,7 +84,7 @@ if (sdk) {
     });
     assert.equal(prompt.systemPromptOptions.sections.existing, 'Keep other prompt sections.');
     assert.doesNotMatch(prompt.systemPromptOptions.sections.meantime, /_mt\b/);
-    assert.match(prompt.systemPromptOptions.sections.meantime, /__background__/);
+    assert.match(prompt.systemPromptOptions.sections.meantime, /__meantime__/);
     const nextPrompt = await session.extensionRunner.emitBeforeAgentStart({ messageType: 'user', prompt: 'again' }, prompt.systemPromptOptions);
     assert.equal(nextPrompt.systemPromptOptions.sections.meantime, prompt.systemPromptOptions.sections.meantime);
     const deadline = Date.now() + 8000;
@@ -96,15 +96,15 @@ if (sdk) {
     // SDK may keep added MCP tools outside its initial active set. Explicit activation
     // here is part of the test setup, not the extension's production policy.
     session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), target, 'mcp__meantime_fixture__fail', 'meantime', 'bash', 'background_probe'])]);
-    const result = await invoke(session, target, 'smoke', { ms: 1, text: 'REAL_PI_MCP_OK', __background__: 'no' });
+    const result = await invoke(session, target, 'smoke', { ms: 1, text: 'REAL_PI_MCP_OK', __meantime__: 'foreground' });
     assert.ok(result.content.some(b => b.type === 'text' && b.text.includes('REAL_PI_MCP_OK')));
     assert.equal(result.structuredContent?.task, undefined);
-    const shell = await invoke(session, 'bash', 'smoke-bash', { command: 'printf REAL_PI_BASH_OK', __background__: 'no' });
+    const shell = await invoke(session, 'bash', 'smoke-bash', { command: 'printf REAL_PI_BASH_OK', __meantime__: 'foreground' });
     assert.deepEqual(shell.content, [{ type: 'text', text: 'REAL_PI_BASH_OK' }]);
     assert.equal(shell.structuredContent.exit_code, 0);
     assert.equal(shell.structuredContent.task, undefined);
     assert.equal(manager.getEntries().filter(e => e.customType === 'meantime-index').length, 0);
-    const probe = await invoke(session, 'background_probe', 'background-probe', { __background__: 'no' });
+    const probe = await invoke(session, 'background_probe', 'background-probe', { __meantime__: 'foreground' });
     const id = probe.structuredContent.task.id;
     const collected = await invoke(session, 'meantime', 'probe-real', { action: 'wait', ids: [id] });
     assert.equal(collected.isError, false);
@@ -115,7 +115,7 @@ if (sdk) {
       ['bash', { command: `sleep 0.1; node -e 'process.stdout.write("B".repeat(60000))'` }],
       ['mcp__meantime_fixture__slow', { ms: 100, text: largeMcpText }],
     ]) {
-      const handle = await invoke(session, tool, `probe-start-${tool}`, { ...args, __background__: 'yes' });
+      const handle = await invoke(session, tool, `probe-start-${tool}`, { ...args, __meantime__: 'background' });
       assert.equal(handle.structuredContent.result_available, false);
       const id = handle.structuredContent.task.id;
       const result = await invoke(session, 'meantime', `probe-wait-${tool}`, { action: 'wait', ids: [id] });
@@ -146,7 +146,7 @@ if (sdk) {
     }
     assert.equal(outputs[1].path.includes('pi-bash-'), true);
     assert.equal(outputs[2].path.includes('pi-mcp-'), true);
-    const failed = await invoke(session, 'mcp__meantime_fixture__fail', 'probe-start-fail', { ms: 100, __background__: 'yes' });
+    const failed = await invoke(session, 'mcp__meantime_fixture__fail', 'probe-start-fail', { ms: 100, __meantime__: 'background' });
     const failure = await invoke(session, 'meantime', 'probe-wait-fail', { action: 'wait', ids: [failed.structuredContent.task.id] });
     const nativeFailure = nativeMcpResults.get('mcp__meantime_fixture__fail');
     assert.equal(failure.isError, true);
@@ -264,8 +264,8 @@ async function batchCodemodeParity(sdk, root) {
         assert.equal(session.getToolDefinition('fixture_data').outputSchema.anyOf.length, 2, 'declared output accepts native data or handle');
       }
       const code = managed ? `
-        const foreground = await Promise.all([tools.fixture_data({__background__: 'no'}), tools.fixture_text({__background__: 'no'})]);
-        const handles = await Promise.all([tools.fixture_data({__background__: 'yes'}), tools.fixture_text({__background__: 'yes'})]);
+        const foreground = await Promise.all([tools.fixture_data({__meantime__: 'foreground'}), tools.fixture_text({__meantime__: 'foreground'})]);
+        const handles = await Promise.all([tools.fixture_data({__meantime__: 'background'}), tools.fixture_text({__meantime__: 'background'})]);
         if (handles.some(h => typeof h !== 'object' || h.result_available !== false || !h.task.id)) throw new Error('structured handles required, including text-only native tools');
         if ('meantime' in tools || ALL_TOOLS.some(t => t.name === 'meantime')) throw new Error('model-only meantime must not be callable or listed inside scripts');
         return {foreground, handles};`
@@ -453,7 +453,7 @@ async function completionRace(sdk, root, scenario) {
           assert.equal(event.result.structuredContent?.task?.detachReason, 'timeout');
         }
         if (event.toolName === 'meantime') {
-          if (scenario === 'partial') assert.equal(extension.inspect().tasks.find(t => t.command?.includes('RACE_B')).notification, 'queued', 'B uses the fast path while wait(A) suppresses only A');
+          if (scenario === 'partial') assert.equal(extension.inspect().tasks.find(t => t.command?.includes('RACE_B')).notification, 'pending', 'B stays in the outbox until the turn boundary while wait(A) suppresses only A');
           waitResults.push(event.result);
           trace.push(`wait returned: available=${event.result.structuredContent?.result_available}`);
         }
@@ -568,7 +568,7 @@ async function controlGuidance(sdk, root) {
               const names = ${JSON.stringify(fixtures.map(f => f.name))};
               const found = await searchTools('mcp__fixture', {limit: 20});
               const descriptions = await Promise.all(names.map(name => describeTool(name)));
-              const results = await Promise.all(names.map(name => tools[name]({value: name, __background__: 'no'})));
+              const results = await Promise.all(names.map(name => tools[name]({value: name, __meantime__: 'foreground'})));
               return {all: ALL_TOOLS, found, descriptions, results};`;
             const message = { role: 'assistant', api: model.api, provider: model.provider, model: model.id, usage,
               content: first ? [{ type: 'toolCall', id: 'discover', name: 'codemode', arguments: { code } }] : [{ type: 'text', text: 'done' }],
@@ -617,10 +617,10 @@ async function controlGuidance(sdk, root) {
       const i = fixtures.findIndex(f => f.name === name);
       assert.ok(discovered.descriptions[i].includes(name));
       assert.ok(discovered.descriptions[i].includes(originalDescription));
-      assert.match(discovered.descriptions[i], /__background__\?/);
-      for (const mode of ['auto', 'yes', 'no']) assert.ok(discovered.descriptions[i].includes(`"${mode}"`));
-      assert.deepEqual(tool.parameters.properties.__background__.enum, ['auto', 'yes', 'no']);
-      assert.ok(!tool.parameters.required.includes('__background__'));
+      assert.match(discovered.descriptions[i], /__meantime__\?/);
+      for (const mode of ['auto', 'foreground', 'background']) assert.ok(discovered.descriptions[i].includes(`"${mode}"`));
+      assert.deepEqual(tool.parameters.properties.__meantime__.enum, ['auto', 'foreground', 'background']);
+      assert.ok(!tool.parameters.required.includes('__meantime__'));
     }
     const codemode = providerContexts[0].messages.filter(m => m.role === 'system')
       .flatMap(m => m.toolsAdded ?? []).find(t => t.name === 'codemode');
@@ -633,7 +633,7 @@ async function controlGuidance(sdk, root) {
     const system = providerContexts[0].messages.filter(m => m.role === 'system');
     const section = system.map(m => m.sections?.meantime).find(Boolean);
     assert.ok(section, 'meantime instructions reach the actual provider even in codemode-only mode');
-    for (const phrase of ['__background__', '"auto" (default', 'moves to background if not finished in time', '"yes" (run in background)', '"no" (stay in foreground)']) {
+    for (const phrase of ['__meantime__', '"auto" (default', 'moves to background if not finished in time', '"background" (run in background)', '"foreground" (stay in foreground)']) {
       assert.ok(section.includes(phrase), phrase);
     }
     const meaningsInRequest = JSON.stringify(system).split('Background tasks notify automatically when done').length - 1;
@@ -688,7 +688,7 @@ async function earlySteerRace(sdk, root, scenario) {
           if (n === 2) assert.ok(JSON.stringify(context.messages).includes('early-redirect-marker'), 'Pi must preserve steer input');
           const call = n === 1 ? { id: 'outer', name: nested ? 'codemode' : 'fixture',
             arguments: nested ? { code: "return await tools.fixture({tag: 'first'});" }
-              : { tag: 'first', ...(scenario === 'outer-approval' ? { __background__: 'no' } : {}) } }
+              : { tag: 'first', ...(scenario === 'outer-approval' ? { __meantime__: 'foreground' } : {}) } }
             : n === 2 ? { id: 'unrelated', name: 'fixture', arguments: { tag: 'next' } }
             : n === 4 ? { id: 'outer', name: 'fixture', arguments: { tag: 'fresh' } } : undefined;
           const message = { role: 'assistant', api: model.api, provider: model.provider, model: model.id,
@@ -764,7 +764,7 @@ async function earlySteerRace(sdk, root, scenario) {
       await bounded(primaryEnd.promise);
       const task = extension.inspect().tasks.find(t => t.tool === 'fixture');
       assert.equal(task.delivery, 'background'); assert.equal(task.detachReason, 'steer');
-      if (scenario === 'outer-approval') assert.equal(task.mode, 'no', 'user intent overrides timer-only no mode');
+      if (scenario === 'outer-approval') assert.equal(task.mode, 'foreground', 'user intent overrides timer-only no mode');
       assert.equal(task.localRunning, true, 'producer must still be held when Pi continues');
     }
     const firstEnd = await bounded(primaryEnd.promise);

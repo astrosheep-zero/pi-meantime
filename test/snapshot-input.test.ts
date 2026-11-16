@@ -25,7 +25,7 @@ test('non-shell inputs survive handles, list/wait, completion and index recovery
   try {
     const ids: string[] = [];
     for (const [name, args] of cases) {
-      const handle = await pi.call(name, { ...args, __background__: 'yes' });
+      const handle = await pi.call(name, { ...args, __meantime__: 'background' });
       const task = handle.result.details as Snapshot;
       assert.deepEqual(task.args, args);
       assert.deepEqual((handle.result.structuredContent as unknown as { task: Snapshot }).task.args, args);
@@ -62,7 +62,7 @@ test('wait-all publishes the observed pending count through streaming, timeout a
   const app = install(pi, { config, connect: () => pi });
   await pi.emit('session_start', { type: 'session_start' });
   try {
-    for (let i = 0; i < work.length; i++) await pi.call('slow', { __background__: 'yes' });
+    for (let i = 0; i < work.length; i++) await pi.call('slow', { __meantime__: 'background' });
     const waiting = pi.call('meantime', { action: 'wait', timeout: 0.05 });
     await until(() => pi.updates.some(u => (u.details as { pendingCount?: number })?.pendingCount === 3));
     const preview = pi.updates.find(u => (u.details as { pendingCount?: number })?.pendingCount === 3)!;

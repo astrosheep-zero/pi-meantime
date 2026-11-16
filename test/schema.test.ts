@@ -15,7 +15,7 @@ test('closed object schema remains closed and business properties are unchanged'
   assert.ok((decorated.properties as Record<string, unknown>)[CONTROL]);
 });
 test('control has three modes and never leaks into business parameters', () => {
-  for (const mode of ['auto', 'yes', 'no'] as const) {
+  for (const mode of ['auto', 'foreground', 'background'] as const) {
     const input = { a: 1, nested: { [CONTROL]: 'business' }, [CONTROL]: mode };
     const split = splitControl(input); assert.equal(split.mode, mode);
     assert.deepEqual(split.args, { a: 1, nested: { [CONTROL]: 'business' } });

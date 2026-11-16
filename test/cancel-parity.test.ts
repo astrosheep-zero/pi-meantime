@@ -18,7 +18,7 @@ test('final native Outcome flag wins in both directions without rewriting its pa
     for (const finalError of [false, true]) {
       const original: Result = { content: [{ type: 'text', text: 'native payload' }], details: { hook: 'retained' },
         structuredContent: { exact: [1, 'two'] }, isError: !finalError };
-      const view = await h.runtime.run({ tool: 'hooked', kind: 'tool', callId: `c-${finalError}`, mode: 'no', canDetach: true,
+      const view = await h.runtime.run({ tool: 'hooked', kind: 'tool', callId: `c-${finalError}`, mode: 'foreground', canDetach: true,
         execute: async () => ({ result: original, isError: finalError }) });
       assert.equal(view.kind, 'result'); if (view.kind !== 'result') throw new Error('Expected result');
       assert.equal(view.task.isError, finalError);
@@ -34,7 +34,7 @@ test('cancelled lifecycle state preserves either native outcome without claiming
   try {
     for (const kind of ['tool', 'bash'] as const) for (const isError of [true, false]) {
       const work = deferred<Outcome>(); let aborts = 0;
-      const view = await h.runtime.run({ tool: 'one', kind, callId: `${kind}-${isError}`, mode: 'yes', canDetach: true,
+      const view = await h.runtime.run({ tool: 'one', kind, callId: `${kind}-${isError}`, mode: 'background', canDetach: true,
         execute: signal => { signal.addEventListener('abort', () => { aborts++; }); return work.promise; } });
       const cancelled = h.runtime.cancel(view.task.id); h.runtime.cancel(view.task.id);
       assert.equal(cancelled.state, 'cancel_requested'); assert.equal(aborts, 1);
@@ -58,7 +58,7 @@ test('foreground parent cancellation preserves its AbortSignal reason', async ()
   const h = runtimeHarness({ autoDetachMs: 0 }); const parent = new AbortController(); const reason = new Error('caller cancellation reason');
   let seen: unknown;
   try {
-    const wait = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'no', canDetach: true, parentSignal: parent.signal,
+    const wait = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'foreground', canDetach: true, parentSignal: parent.signal,
       execute: signal => new Promise((_resolve, reject) => signal.addEventListener('abort', () => { seen = signal.reason; reject(signal.reason); })) });
     await sleep(1); parent.abort(reason); const view = await wait;
     assert.equal(seen, reason); assert.equal(view.task.state, 'failed');
@@ -71,7 +71,7 @@ test('model cancellation observes settlement before even a synchronous notificat
   h.sink.changed = () => h.runtime.flushNotifications();
   try {
     const native = ok('late native success');
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'yes', canDetach: true,
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'background', canDetach: true,
       execute: signal => new Promise(resolve => signal.addEventListener('abort', () => resolve(native))) });
     h.runtime.published('c');
     const final = await h.runtime.wait(view.task.id, h.config.shutdownGraceMs, undefined, true);
@@ -87,7 +87,7 @@ test('model cancellation can collect a still-foreground task without losing its 
   const h = runtimeHarness({ autoDetachMs: 0, shutdownGraceMs: 100 });
   try {
     const native = ok('foreground cancellation settled');
-    const foreground = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'no', canDetach: true,
+    const foreground = h.runtime.run({ tool: 'one', kind: 'tool', callId: 'c', mode: 'foreground', canDetach: true,
       execute: signal => new Promise(resolve => signal.addEventListener('abort', () => resolve(native))) });
     await sleep(1);
     const final = await h.runtime.wait(h.runtime.list()[0]!.id, h.config.shutdownGraceMs, undefined, true);
@@ -105,7 +105,7 @@ test('cancel grace timeout and interrupted cancel wait both preserve a later not
   try {
     for (const interrupt of [false, true]) {
       const work = deferred<Outcome>(); const caller = new AbortController();
-      const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `c-${interrupt}`, mode: 'yes', canDetach: true,
+      const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: `c-${interrupt}`, mode: 'background', canDetach: true,
         execute: signal => {
           if (interrupt) signal.addEventListener('abort', () => caller.abort(new Error('stop observing')));
           return work.promise;
@@ -141,7 +141,7 @@ test('model cancel returns the single-wait stored result with native payload and
   const instance = install(pi, { config: validateConfig({ autoDetachMs: 0, explicitDetachMs: 0, shutdownGraceMs: 100, notifyDebounceMs: 0 }), connect: () => pi });
   try {
     await pi.emit('session_start', { type: 'session_start' });
-    const handle = await pi.call('mcp__test__cancel', { __background__: 'yes' });
+    const handle = await pi.call('mcp__test__cancel', { __meantime__: 'background' });
     const id = (handle.result.details as Snapshot).id;
     const cancelled = await pi.call('meantime', { action: 'cancel', ids: [id] });
     const wait = await pi.call('meantime', { action: 'wait', ids: [id], timeout: 0 });
@@ -186,7 +186,7 @@ test('real SDK: a script-created task is cancelled directly without a completion
   try {
     await loader.reload(); assert.deepEqual(loader.getExtensions().errors, []);
     const modelRuntime = await sdk.ModelRuntime.create({ authPath: join(root, 'auth.json'), modelsPath: join(root, 'models.json') });
-    const code = `return await tools.fixture({__background__: 'yes'});`;
+    const code = `return await tools.fixture({__meantime__: 'background'});`;
     const manager = sdk.SessionManager.inMemory(root);
     // SDK nested dispatch requires a recorded assistant call as its parent.
     manager.appendMessage({ role: 'assistant', api: 'openai-completions', provider: 'fixture', model: 'fixture',
@@ -234,8 +234,8 @@ async function commandHarness() {
 test('/bg cancel requires one explicit id and never guesses among current session tasks', async () => {
   const h = await commandHarness();
   try {
-    const a = await h.pi.call('mcp__test__one', { __background__: 'yes' });
-    const b = await h.pi.call('mcp__test__one', { __background__: 'yes' });
+    const a = await h.pi.call('mcp__test__one', { __meantime__: 'background' });
+    const b = await h.pi.call('mcp__test__one', { __meantime__: 'background' });
     const idA = (a.result.details as Snapshot).id, idB = (b.result.details as Snapshot).id;
     const handleText = a.result.content[0]; assert.ok(handleText?.type === 'text');
     assert.match(handleText.text, /^Meantime mt_[a-f0-9]{8} running in background\.$/);
@@ -259,7 +259,7 @@ test('/bg cancel requires one explicit id and never guesses among current sessio
 test('TUI command cancellation leaves one cancelled completion for the model', async () => {
   const h = await commandHarness();
   try {
-    const handle = await h.pi.call('mcp__test__one', { __background__: 'yes' });
+    const handle = await h.pi.call('mcp__test__one', { __meantime__: 'background' });
     const id = (handle.result.details as Snapshot).id;
     await h.command(`cancel ${id}`);
     h.work.resolve(ok('native success after cancellation'));
@@ -274,13 +274,13 @@ test('TUI command cancellation leaves one cancelled completion for the model', a
 test('/bg cancel rejects an old session id and does not cancel a different task', async () => {
   const h = await commandHarness();
   try {
-    const a = await h.pi.call('mcp__test__one', { __background__: 'yes' }); const id = (a.result.details as Snapshot).id;
+    const a = await h.pi.call('mcp__test__one', { __meantime__: 'background' }); const id = (a.result.details as Snapshot).id;
     await h.command(''); assert.equal(h.pi.uiWidgets.size, 1);
     await h.pi.emit('session_shutdown', { type: 'session_shutdown' });
     assert.equal(h.pi.uiWidgets.size, 0);
     h.pi.ctx = { ...h.pi.ctx, sessionManager: { getSessionId: () => 'B', getSessionFile: () => '/sessions/B.jsonl', getEntries: () => [] } };
     await h.pi.emit('session_start', { type: 'session_start' });
-    const b = await h.pi.call('mcp__test__one', { __background__: 'yes' }); const idB = (b.result.details as Snapshot).id; const before = h.aborts();
+    const b = await h.pi.call('mcp__test__one', { __meantime__: 'background' }); const idB = (b.result.details as Snapshot).id; const before = h.aborts();
     await h.command(`cancel ${id}`); assert.equal(h.aborts(), before);
     const statusB = await h.pi.call('meantime', { action: 'wait', timeout: 0, ids: [idB ]});
     assert.equal((statusB.result.details as Snapshot).state, 'running');
@@ -294,7 +294,7 @@ test('permission denial settles before pending detach resumes after ui_prompt_en
   const h = runtimeHarness({ autoDetachMs: 0 }); const work = deferred<Outcome>();
   try {
     h.runtime.prompt(true);
-    const waiting = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'guarded', mode: 'no', canDetach: true, execute: () => work.promise });
+    const waiting = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'guarded', mode: 'foreground', canDetach: true, execute: () => work.promise });
     await sleep(5); h.runtime.prompt(false);
     assert.equal(h.runtime.detachAll('steer'), 0, 'steer must not overtake the approval continuation');
     await Promise.resolve();
@@ -312,7 +312,7 @@ test('recovery retains the authoritative outcome flag with text-only results', a
     for (const isError of [false, true]) {
       const payload: Result = { content: [{ type: 'text', text: 'hooked' }], details: {}, isError: !isError };
       const work = deferred<Outcome>();
-      const view = await h.runtime.run({ tool: 'hooked', kind: 'tool', callId: `r-${isError}`, mode: 'yes', canDetach: true,
+      const view = await h.runtime.run({ tool: 'hooked', kind: 'tool', callId: `r-${isError}`, mode: 'background', canDetach: true,
         execute: () => work.promise });
       work.resolve({ result: payload, isError }); await until(() => TaskRuntime.liveProducerCount() === 0);
       const recovered = new TaskRuntime(h.config, { ...h.sink, notify() { throw new Error('must not notify'); } }, [...h.records.values()]);
@@ -329,7 +329,7 @@ test('recovery retains the authoritative outcome flag with text-only results', a
 test('/bg cancel of an already completed task is visibly idempotent', async () => {
   const h = await commandHarness();
   try {
-    const outcome = await h.pi.call('mcp__test__one', { __background__: 'yes' }); const id = (outcome.result.details as Snapshot).id;
+    const outcome = await h.pi.call('mcp__test__one', { __meantime__: 'background' }); const id = (outcome.result.details as Snapshot).id;
     h.work.resolve(ok()); await until(() => TaskRuntime.liveProducerCount() === 0);
     await h.command(`cancel ${id}`); await h.command(`cancel ${id}`);
     assert.equal(h.aborts(), 0); assert.match(h.pi.uiMessages.at(-1)!, /completed.*No running local call was cancelled/);
@@ -340,7 +340,7 @@ test('batch cancel validates every target before aborting any of them', async ()
   const h = runtimeHarness({ autoDetachMs: 0, shutdownGraceMs: 100, notifyDebounceMs: 0 });
   const work = deferred<Outcome>(); const native = ok('settled after cancel'); let aborts = 0;
   try {
-    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'yes', canDetach: true,
+    const view = await h.runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'background', canDetach: true,
       execute: signal => { signal.addEventListener('abort', () => { aborts++; work.resolve(native); }); return work.promise; } });
     h.runtime.published('one');
     const before = h.runtime.get(view.task.id);
@@ -349,7 +349,7 @@ test('batch cancel validates every target before aborting any of them', async ()
     assert.deepEqual(h.runtime.get(view.task.id), before, 'an unknown sibling leaves no cancellation or state change');
     // A fully valid batch still cancels every target and reports the same per-task shape.
     const second = deferred<Outcome>();
-    const other = await h.runtime.run({ tool: 'two', kind: 'tool', callId: 'two', mode: 'yes', canDetach: true,
+    const other = await h.runtime.run({ tool: 'two', kind: 'tool', callId: 'two', mode: 'background', canDetach: true,
       execute: signal => { signal.addEventListener('abort', () => second.resolve(ok('second settled'))); return second.promise; } });
     h.runtime.published('two');
     const batch = await h.runtime.cancelMany([view.task.id, other.task.id.slice(3), view.task.id], h.config.shutdownGraceMs);
@@ -367,10 +367,10 @@ test('batch cancel rejects an ambiguous prefix without aborting a valid sibling'
   const work = deferred<Outcome>(); let aborts = 0;
   // Recovery records share a prefix; resolving it would silently pick one.
   const runtime = new TaskRuntime(h.config, h.sink, [
-    { id: 'mt_ab120000', tool: 'old', kind: 'tool', mode: 'yes', createdAt: 1 },
-    { id: 'mt_ab120001', tool: 'old', kind: 'tool', mode: 'yes', createdAt: 2 }]);
+    { id: 'mt_ab120000', tool: 'old', kind: 'tool', mode: 'background', createdAt: 1 },
+    { id: 'mt_ab120001', tool: 'old', kind: 'tool', mode: 'background', createdAt: 2 }]);
   try {
-    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'yes', canDetach: true,
+    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'background', canDetach: true,
       execute: signal => { signal.addEventListener('abort', () => { aborts++; work.resolve(ok('settled')); }); return work.promise; } });
     await assert.rejects(runtime.cancelMany(['ab12', view.task.id], h.config.shutdownGraceMs), /Ambiguous task id prefix ab12/);
     assert.equal(aborts, 0);
@@ -385,10 +385,10 @@ test('batch cancel refuses a recovered outcome_unknown sibling before aborting t
   const h = runtimeHarness({ autoDetachMs: 0, shutdownGraceMs: 100, notifyDebounceMs: 0 });
   const work = deferred<Outcome>(); let aborts = 0;
   // Unfinished recovery: retained record, no live local controller, no endedAt.
-  const runtime = new TaskRuntime(h.config, h.sink, [{ id: 'mt_ab120002', tool: 'old', kind: 'tool', mode: 'yes', createdAt: 1 }]);
+  const runtime = new TaskRuntime(h.config, h.sink, [{ id: 'mt_ab120002', tool: 'old', kind: 'tool', mode: 'background', createdAt: 1 }]);
   const refused = /Recovered task has no live local controller/;
   try {
-    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'yes', canDetach: true,
+    const view = await runtime.run({ tool: 'one', kind: 'tool', callId: 'one', mode: 'background', canDetach: true,
       execute: signal => { signal.addEventListener('abort', () => { aborts++; }); return work.promise; } });
     const before = runtime.get(view.task.id);
     assert.equal(runtime.get('ab120002').state, 'outcome_unknown');
@@ -414,7 +414,7 @@ test('model batch cancel refuses an unknown id before cancelling valid producers
   const instance = install(pi, { config: validateConfig({ autoDetachMs: 0, explicitDetachMs: 0, shutdownGraceMs: 100, notifyDebounceMs: 0 }), connect: () => pi });
   try {
     await pi.emit('session_start', { type: 'session_start' });
-    const first = await pi.call('mcp__test__batch', { __background__: 'yes' });
+    const first = await pi.call('mcp__test__batch', { __meantime__: 'background' });
     const id = (first.result.details as Snapshot).id;
     const invalid = await pi.call('meantime', { action: 'cancel', ids: [id, 'mt_00000000'] });
     assert.equal(invalid.isError, true);
@@ -422,7 +422,7 @@ test('model batch cancel refuses an unknown id before cancelling valid producers
     assert.equal(aborts, 0);
     const running = await pi.call('meantime', { action: 'wait', ids: [id], timeout: 0 });
     assert.equal((running.result.details as Snapshot).state, 'running');
-    const second = await pi.call('mcp__test__batch', { __background__: 'yes' });
+    const second = await pi.call('mcp__test__batch', { __meantime__: 'background' });
     const other = (second.result.details as Snapshot).id;
     const batch = await pi.call('meantime', { action: 'cancel', ids: [id, other] });
     assert.notEqual(batch.isError, true);

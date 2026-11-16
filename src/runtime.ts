@@ -110,7 +110,7 @@ export class TaskRuntime {
   run(request: RunRequest): Promise<View> {
     if (!this.open) throw new Error('Background runtime is closed');
     if (request.parentSignal?.aborted) throw new Error('Tool call was cancelled before admission');
-    if (request.mode === 'yes' && !request.canDetach) throw new Error('Background execution is unavailable in print/json mode or for this tool');
+    if (request.mode === 'background' && !request.canDetach) throw new Error('Background execution is unavailable in print/json mode or for this tool');
     if (leases().size >= this.config.maxRunning) throw new Error(`Background capacity ${this.config.maxRunning} reached; inspect or cancel a task, do not retry in a loop`);
     let id = newTaskId();
     while (this.tasks.has(id) || leases().has(id)) id = newTaskId();
@@ -181,7 +181,7 @@ export class TaskRuntime {
     if (request.mode === 'auto' && request.canDetach && this.config.autoDetachMs > 0) {
       task.autoTimer = setTimeout(() => this.detach(task, 'timeout'), this.config.autoDetachMs);
     }
-    if (request.mode === 'yes') {
+    if (request.mode === 'background') {
       if (this.config.explicitDetachMs > 0) {
         // Give fast calls a chance to return their foreground result directly.
         // A producer may open a prompt after admission; the gate defers detach.
@@ -207,7 +207,7 @@ export class TaskRuntime {
     return count;
   }
   private detach(task: Task, reason: DetachReason): boolean {
-    if (!this.open || task.viewSettled || !task.canDetach || (task.meta.mode === 'no' && reason === 'timeout') || task.meta.state !== 'running') return false;
+    if (!this.open || task.viewSettled || !task.canDetach || (task.meta.mode === 'foreground' && reason === 'timeout') || task.meta.state !== 'running') return false;
     // Steer must not postpone an immediate control already deferred by approval.
     if (reason === 'steer' && task.requestedDetach) reason = task.requestedDetach;
     task.requestedDetach = reason;

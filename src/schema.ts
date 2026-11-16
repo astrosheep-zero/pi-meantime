@@ -1,6 +1,6 @@
 import type { Mode, Result, Schema } from './protocol.ts';
 
-export const CONTROL = '__background__';
+export const CONTROL = '__meantime__';
 const UNSUPPORTED = ['$ref', '$dynamicRef', '$recursiveRef', 'allOf', 'anyOf', 'oneOf',
   'not', 'if', 'then', 'else', 'patternProperties', 'propertyNames',
   'unevaluatedProperties', 'dependencies', 'dependentSchemas', 'dependentRequired',
@@ -26,13 +26,13 @@ export function decorateSchema(original: unknown): Schema {
     ...copy,
     properties: {
       ...(copy.properties as Record<string, unknown> | undefined),
-      [CONTROL]: { type: 'string', enum: ['auto', 'yes', 'no'] },
+      [CONTROL]: { type: 'string', enum: ['auto', 'foreground', 'background'] },
     },
   };
 }
 export function splitControl(args: Record<string, unknown>): { mode: Mode; args: Record<string, unknown> } {
   const value = args[CONTROL] ?? 'auto';
-  if (value !== 'auto' && value !== 'yes' && value !== 'no') throw new Error(`Invalid ${CONTROL}: use auto, yes or no`);
+  if (value !== 'auto' && value !== 'foreground' && value !== 'background') throw new Error(`Invalid ${CONTROL}: use auto, foreground or background`);
   const business = { ...args };
   delete business[CONTROL];
   return { mode: value, args: business };
