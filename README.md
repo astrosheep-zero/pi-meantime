@@ -1,7 +1,7 @@
 # pi-meantime
 
 让长时间工具调用转到后台，Pi 继续处理其他工作；完成后通知模型，不必反复查询。
-不修改 Pi 核心，使用同一个 Agent。当前版本 **0.8.9**，开发验证基线为原版 **Pi 1.3.0**，通知集成另覆盖原版 **Pi 1.5.0**，需要 **Node.js 22.19+**。
+不修改 Pi 核心，使用同一个 Agent。当前版本 **0.9.0**，开发验证基线为原版 **Pi 1.3.0**，通知集成另覆盖原版 **Pi 1.5.0**，需要 **Node.js 22.19+**。
 
 `bash`、`powershell` 与符合条件的 MCP / 扩展工具都用**原名**调用，只增加可选的 `__meantime__` 控制字段。没有代理别名或原名阻断；前台返回原生最终结果，后台保留完成原生结果钩子处理后的结果。工具适配仍依赖窄宿主 monkeypatch；通知保留在扩展自有 outbox，通过既有公开消息接口交接，见 [接口边界](docs/API-CONTRACT.md)。
 
@@ -11,10 +11,10 @@
 
 ```sh
 # Git
-pi install git:github.com/astrosheep-zero/pi-meantime
+pi install git:github.com/astrosheep-zero/pi-meantime@v0.9.0
 
-# npm（需要该版本已发布；不可用时使用 Git）
-pi install npm:pi-meantime@0.8.9
+# npm
+pi install npm:pi-meantime@0.9.0
 ```
 
 也可克隆后临时加载，不写入全局安装列表：
@@ -64,6 +64,8 @@ ID 用实际返回值替换；支持唯一前缀，可省略 `mt_`，有歧义�
 | `"auto"`（默认） | 从前台开始，允许计时、快捷键、steer 或 detach 命令转后台 |
 | `"background"` | 请求立即后台执行；等待原调用进入，当前 UI 审批期间延后 |
 | `"foreground"` | 关闭自动转后台 |
+
+从 0.8.x 升级时，请把脚本里的 `__background__: "yes"` 改为 `__meantime__: "background"`；旧字段不再识别。
 
 控制字段在原工具参数准备、校验和权限处理前移除；这些原生步骤各执行一次，全部权限通过后才进入任务运行时。Bash 自身的 `timeout` 仍是命令硬超时，与转后台阈值无关。
 
