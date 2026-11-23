@@ -1,12 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useEffect, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
 import type { TaskSummary } from "../shared/tasks.js";
 import { isActiveTask, outputPreview, taskCommand, taskElapsedSeconds, taskTicks, waitWindowLit, type TimeHorizon, type WaitWindow } from "../shared/tasks.js";
 import { Card, TintedCard, taskTone, toneColor, toneRgb, type Tone, type WaitOutcome } from "./card.js";
 import { ROW_INSET, RULE_TICKS, ruleLit } from "./chrome.js";
-import { dividerColor, doneColor, formatSeconds, frameColor, isDarkSurface, secondaryColor, stateColor, stateText, taskStateLabel, typeStyle, headStyle, uiFont } from "./rows.js";
+import { dividerColor, doneColor, formatSeconds, frameColor, isDarkSurface, secondaryColor, stateColor, stateText, taskStateLabel, headStyle } from "./rows.js";
+import { typography } from "./typography.js";
 
 type Colors = PluginTheme["colors"];
 type Layout = { compact: boolean; platform: "ios" | "android" | "web" };
@@ -64,17 +65,18 @@ export function RightRule({ lit, tone, colors, style }: { lit: number; tone: Ton
   </View>;
 }
 
-export function TaskCommand({ task, colors, layout }: { task: TaskSummary; colors: Colors; layout: Layout }) {
+export function TaskCommand({ task, theme, layout }: { task: TaskSummary; theme: PluginTheme; layout: Layout }) {
+  const { colors } = theme, type = typography(theme, layout.platform);
   const raw = taskCommand(task), parts = raw?.split("\n");
   const command = parts?.[0]?.replace(/\s+/g, " ").trim();
   const title = task.command === undefined ? [task.tool ?? "task", command].filter(Boolean).join(" ") : command ?? task.tool ?? "task";
   const head = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*\S+/.exec(title)?.[0] ?? "";
   const muted = secondaryColor(colors);
   return <View style={{ flexDirection: "row", alignItems: "baseline", minWidth: 0 }}>
-    <Text numberOfLines={1} style={{ ...typeStyle(layout.platform, "title"), flexShrink: 1, minWidth: 0, color: colors.foreground }}>
+    <Text numberOfLines={1} style={{ ...(raw === undefined ? type.commandTitle : type.code), flexShrink: 1, minWidth: 0, color: colors.foreground }}>
       <Text style={headStyle}>{head}</Text><Text style={{ color: muted }}>{title.slice(head.length)}</Text>
     </Text>
-    {parts && parts.length > 1 ? <Text style={{ ...typeStyle(layout.platform, "meta"), flexShrink: 0, color: frameColor(colors) }}> +{parts.length - 1} {parts.length === 2 ? "line" : "lines"}</Text> : null}
+    {parts && parts.length > 1 ? <Text style={{ ...type.sm, flexShrink: 0, color: frameColor(colors) }}> +{parts.length - 1} {parts.length === 2 ? "line" : "lines"}</Text> : null}
   </View>;
 }
 function waitLive(wait: WaitWindow): boolean {
@@ -85,9 +87,10 @@ function waitLive(wait: WaitWindow): boolean {
  * `stopped · t` when interrupted, the time it took once it returned. Nothing
  * when the window is unknown — callers fall back.
  */
-export function WaitStatus({ wait, colors, layout, fallback = null }: { wait: WaitWindow; colors: Colors; layout: Layout; fallback?: ReactNode }) {
+export function WaitStatus({ wait, theme, layout, fallback = null }: { wait: WaitWindow; theme: PluginTheme; layout: Layout; fallback?: ReactNode }) {
+  const { colors } = theme;
   const live = waitLive(wait), now = useNow(live);
-  const meta = typeStyle(layout.platform, "meta"), muted = secondaryColor(colors), faint = frameColor(colors);
+  const meta = typography(theme, layout.platform).sm, muted = secondaryColor(colors), faint = frameColor(colors);
   if (wait.outcome === "interrupted") return <Text numberOfLines={1} style={{ ...meta, color: muted }}>stopped{wait.waitedSeconds !== undefined ? <Text style={{ color: faint }}> · <Text style={{ color: muted }}>{formatSeconds(wait.waitedSeconds)}</Text></Text> : null}</Text>;
   if (wait.outcome === "timeout") return <Text numberOfLines={1} style={{ ...meta, color: toneColor("run", colors) }}>still running</Text>;
   if (live && wait.startedAt !== undefined && wait.timeoutSeconds !== undefined) {
@@ -98,8 +101,9 @@ export function WaitStatus({ wait, colors, layout, fallback = null }: { wait: Wa
   return <>{fallback}</>;
 }
 /** The card heading lists and batch waits share: UI sans, never the command face. */
-export function ListTitle({ colors, layout, flex = false, action = "list" }: { colors: Colors; layout: Layout; flex?: boolean; action?: string }) {
-  return <Text numberOfLines={1} style={{ ...(uiFont(layout.platform) ? { fontFamily: uiFont(layout.platform) } : {}), fontSize: 13, lineHeight: 18, ...(flex ? { flex: 1, minWidth: 96 } : {}), color: colors.foreground }}>
+export function ListTitle({ theme, layout, flex = false, action = "list" }: { theme: PluginTheme; layout: Layout; flex?: boolean; action?: string }) {
+  const { colors } = theme;
+  return <Text numberOfLines={1} style={{ ...typography(theme, layout.platform).base, ...(flex ? { flex: 1, minWidth: 96 } : {}), color: colors.foreground }}>
     <Text style={{ fontWeight: "600", letterSpacing: -0.1 }}>meantime</Text><Text style={{ color: secondaryColor(colors) }}> {action}</Text>
   </Text>;
 }
@@ -107,18 +111,18 @@ export function ListTitle({ colors, layout, flex = false, action = "list" }: { c
  * Multi-task waits keep a title line; like the list title it carries no lamp — lamps are for tasks.
  * The wait's one rule lives here, under its status: the rows below are plain task rows.
  */
-export function WaitHeader({ colors, layout, title, pendingCount, wait, grouped = false }: { colors: Colors; layout: Layout; title: string; pendingCount?: number; wait: WaitWindow; grouped?: boolean }) {
-  const meta = typeStyle(layout.platform, "meta");
+export function WaitHeader({ theme, layout, title, pendingCount, wait, grouped = false }: { theme: PluginTheme; layout: Layout; title: string; pendingCount?: number; wait: WaitWindow; grouped?: boolean }) {
+  const { colors } = theme, { sm: meta } = typography(theme, layout.platform);
   const now = useNow(waitLive(wait)), lit = waitWindowLit({}, wait, now);
   const tone: Tone = wait.outcome === "interrupted" ? "neutral" : wait.outcome === "timeout" || waitLive(wait) ? "run" : "ok";
   return <View style={grouped ? { paddingVertical: 7 } : undefined}>
   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-    <ListTitle colors={colors} layout={layout} action={title} flex />
+    <ListTitle theme={theme} layout={layout} action={title} flex />
     {/* Lined up with the row numbers, which sit left of a 16px chevron slot. */}
     {/* One phrase, one separator rhythm: the same " · " as inside `stopped · 0:45`. */}
     <View style={{ flexDirection: "row", alignItems: "baseline", marginRight: 16 }}>
       {pendingCount ? <Text style={{ ...meta, color: secondaryColor(colors) }}>{pendingCount} pending<Text style={{ color: frameColor(colors) }}> · </Text></Text> : null}
-      <WaitStatus wait={wait} colors={colors} layout={layout} />
+      <WaitStatus wait={wait} theme={theme} layout={layout} />
     </View>
   </View>
   {/* A wait that took no time has nothing to measure; an empty rule reads as broken. */}
@@ -131,14 +135,15 @@ function useNow(active: boolean): number {
   return now;
 }
 /** The row number is the task's own elapsed time; `bare` keeps only the result (wait rows measure the wait instead). */
-export function Clock({ task, colors, layout, horizon, bare = false }: { task: TaskSummary; colors: Colors; layout: Layout; horizon: TimeHorizon; bare?: boolean }) {
+export function Clock({ task, theme, layout, horizon, bare = false }: { task: TaskSummary; theme: PluginTheme; layout: Layout; horizon: TimeHorizon; bare?: boolean }) {
+  const { colors } = theme;
   const tone = taskTone(task);
   const tick = !bare && taskTicks(task, horizon);
   const now = useNow(tick), seconds = bare ? undefined : taskElapsedSeconds(task, horizon, tick ? now : undefined);
   const chip = task.exitCode !== undefined && task.exitCode !== 0 ? `exit ${task.exitCode}`
     : ["failed", "cancelled", "cancel_requested", "outcome_unknown"].includes(task.state) ? stateText(task.state) : undefined;
   const label = chip ?? (tone === "ok" ? (seconds === undefined ? "✓" : "") : stateText(task.state));
-  const meta = typeStyle(layout.platform, "meta");
+  const meta = typography(theme, layout.platform).sm;
   return <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
     {label && label !== "✓" ? <Text style={{ ...meta, color: toneColor(tone, colors), ...(tone === "bad" ? { fontWeight: "500" } : {}) }}>{label}</Text>
       : label === "✓" ? <Text style={{ ...meta, color: secondaryColor(colors) }}>{label}</Text> : null}
@@ -154,9 +159,9 @@ export function StatusRule({ colors, platform = "web" }: { colors: Colors; platf
 }
 function taskOutput(task: TaskSummary): string { return outputPreview(task.output ?? task.outputTail ?? task.progress ?? "").replace(/^\n+|\s+$/g, ""); }
 const TEXT_STYLE = "\uFE0E";
-function FormattedOutput({ output, colors, layout }: { output: string; colors: Colors; layout: Layout }) {
+function FormattedOutput({ output, colors, style }: { output: string; colors: Colors; style: TextStyle }) {
   const parts = output.split(/(^(?:[ \t]*)(?:ℹ|✔|✖))/m);
-  return <Text selectable style={{ ...typeStyle(layout.platform, "body"), color: secondaryColor(colors) }}>{parts.map((part, i) => {
+  return <Text selectable style={{ ...style, color: secondaryColor(colors) }}>{parts.map((part, i) => {
     const match = /^([ \t]*)([ℹ✔✖])$/.exec(part);
     return match ? <Text key={i}>{match[1]}<Text style={{ color: match[2] === "✔" ? doneColor(colors) : match[2] === "✖" ? stateColor("failed", colors) : frameColor(colors) }}>{match[2]}{TEXT_STYLE}</Text></Text> : part;
   })}</Text>;
@@ -166,23 +171,24 @@ function FormattedOutput({ output, colors, layout }: { output: string; colors: C
  * its rule measures the wait, and the task's own run time moves into the drawer.
  * `rule={false}` drops the rule for rows under a wait header, which carries the one rule.
  */
-export function TaskLine({ task, colors, layout, defaultOpen = false, grouped = false, waitOutcome, horizon = {}, wait, rule = true }: { task: TaskSummary; colors: Colors; layout: Layout; defaultOpen?: boolean; grouped?: boolean; waitOutcome?: WaitOutcome; horizon?: TimeHorizon; wait?: WaitWindow; rule?: boolean }) {
+export function TaskLine({ task, theme, layout, defaultOpen = false, grouped = false, waitOutcome, horizon = {}, wait, rule = true }: { task: TaskSummary; theme: PluginTheme; layout: Layout; defaultOpen?: boolean; grouped?: boolean; waitOutcome?: WaitOutcome; horizon?: TimeHorizon; wait?: WaitWindow; rule?: boolean }) {
+  const { colors } = theme, { sm: meta, code } = typography(theme, layout.platform);
   const effectiveWaitOutcome = isActiveTask(task) ? waitOutcome : undefined;
   const [open, setOpen] = useState(defaultOpen), tone = taskTone(task, effectiveWaitOutcome);
   const rawCommand = taskCommand(task), output = open ? taskOutput(task) : "";
   const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour12: false });
   const ranTicks = open && wait !== undefined && taskTicks(task, horizon), ranNow = useNow(ranTicks);
   const ran = open && wait !== undefined ? taskElapsedSeconds(task, horizon, ranTicks ? ranNow : undefined) : undefined;
-  const right = wait === undefined ? <Clock task={task} colors={colors} layout={layout} horizon={horizon} />
-    : isActiveTask(task) ? <WaitStatus wait={wait} colors={colors} layout={layout} fallback={<Clock task={task} colors={colors} layout={layout} horizon={horizon} />} />
-    : <Clock task={task} colors={colors} layout={layout} horizon={horizon} bare />;
+  const right = wait === undefined ? <Clock task={task} theme={theme} layout={layout} horizon={horizon} />
+    : isActiveTask(task) ? <WaitStatus wait={wait} theme={theme} layout={layout} fallback={<Clock task={task} theme={theme} layout={layout} horizon={horizon} />} />
+    : <Clock task={task} theme={theme} layout={layout} horizon={horizon} bare />;
   const footerParts = [task.id, task.createdAt !== undefined && task.endedAt !== undefined ? `${clock(task.createdAt)} → ${clock(task.endedAt)}` : task.createdAt !== undefined ? `started ${clock(task.createdAt)}` : undefined, ran !== undefined ? `ran ${formatSeconds(ran)}` : undefined, task.outputPath, task.recovered ? "recovered" : undefined, task.isError && task.state !== "failed" ? "error reported" : undefined].filter(Boolean);
   return <View>
     {/* Only the header bar toggles — the open drawer keeps text selection and its own scroll free. */}
     <Pressable onPress={() => setOpen(prev => !prev)} accessibilityRole="button" accessibilityLabel={taskStateLabel(task)}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: grouped ? 6.5 : 0, gap: 8 }}>
         <Pip tone={tone} colors={colors} />
-        <View style={{ flex: 1, minWidth: 0 }}><TaskCommand task={task} colors={colors} layout={layout} /></View>
+        <View style={{ flex: 1, minWidth: 0 }}><TaskCommand task={task} theme={theme} layout={layout} /></View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           {right}
           <Icon name={open ? "ChevronUp" : "ChevronDown"} size={10} color={frameColor(colors)} />
@@ -192,25 +198,25 @@ export function TaskLine({ task, colors, layout, defaultOpen = false, grouped = 
     {rule ? <TaskRule task={task} tone={tone} colors={colors} grouped={grouped} horizon={horizon} wait={wait} /> : null}
     {open ? <View style={{ paddingTop: 6, paddingBottom: grouped ? 6.5 : 0, marginLeft: ROW_INSET }}>
       <ScrollView style={{ maxHeight: layout.compact ? 240 : 360 }} contentContainerStyle={{ gap: 6 }} nestedScrollEnabled>
-        {rawCommand !== undefined && (task.args !== undefined || rawCommand.includes("\n") || rawCommand.length > 60) ? <Text selectable style={{ ...typeStyle(layout.platform, "body"), color: colors.foreground }}>{rawCommand}</Text> : null}
-        {output ? <FormattedOutput output={output} colors={colors} layout={layout} /> : null}
+        {rawCommand !== undefined && (task.args !== undefined || rawCommand.includes("\n") || rawCommand.length > 60) ? <Text selectable style={{ ...code, color: colors.foreground }}>{rawCommand}</Text> : null}
+        {output ? <FormattedOutput output={output} colors={colors} style={code} /> : null}
       </ScrollView>
-      {task.state === "cancel_requested" ? <Text style={{ ...typeStyle(layout.platform, "meta"), marginTop: 6, color: toneColor("run", colors) }}>cancel requested; outcome not settled yet</Text> : null}
+      {task.state === "cancel_requested" ? <Text style={{ ...meta, marginTop: 6, color: toneColor("run", colors) }}>cancel requested; outcome not settled yet</Text> : null}
       <View style={{ marginTop: 5.5, gap: 1.5 }}>
-        <Text selectable style={{ ...typeStyle(layout.platform, "meta"), fontSize: 10.5, lineHeight: 14.5, color: frameColor(colors) }}>{footerParts.filter(p => p !== task.outputPath).join(" · ")}</Text>
-        {task.outputPath ? <Text selectable numberOfLines={1} style={{ ...typeStyle(layout.platform, "meta"), fontSize: 10.5, lineHeight: 14.5, color: frameColor(colors), opacity: 0.85 }}>{task.outputPath}</Text> : null}
+        <Text selectable style={{ ...meta, color: frameColor(colors) }}>{footerParts.filter(p => p !== task.outputPath).join(" · ")}</Text>
+        {task.outputPath ? <Text selectable numberOfLines={1} style={{ ...meta, color: frameColor(colors), opacity: 0.85 }}>{task.outputPath}</Text> : null}
       </View>
     </View> : null}
   </View>;
 }
 /** Wait batches share one panel; each row retains its own result and drawer. */
-export function TaskTable({ tasks, colors, layout, waitOutcome, horizon = {}, wait }: { tasks: readonly TaskSummary[]; colors: Colors; layout: Layout; waitOutcome?: WaitOutcome; horizon?: TimeHorizon; wait?: WaitWindow }) {
-  const grouped = tasks.length > 1;
+export function TaskTable({ tasks, theme, layout, waitOutcome, horizon = {}, wait }: { tasks: readonly TaskSummary[]; theme: PluginTheme; layout: Layout; waitOutcome?: WaitOutcome; horizon?: TimeHorizon; wait?: WaitWindow }) {
+  const { colors } = theme, grouped = tasks.length > 1;
   // One waited task is one row: the wait speaks on its right. Batches keep a title line.
-  const header = grouped && wait !== undefined ? <WaitHeader colors={colors} layout={layout} title="wait" wait={wait} grouped /> : null;
+  const header = grouped && wait !== undefined ? <WaitHeader theme={theme} layout={layout} title="wait" wait={wait} grouped /> : null;
   const rows = tasks.map((task, index) => {
-    const row = header !== null ? <TaskLine task={task} colors={colors} layout={layout} grouped waitOutcome={waitOutcome} horizon={horizon} rule={false} />
-      : <TaskLine task={task} colors={colors} layout={layout} grouped={grouped} waitOutcome={waitOutcome} horizon={horizon} wait={wait} />;
+    const row = header !== null ? <TaskLine task={task} theme={theme} layout={layout} grouped waitOutcome={waitOutcome} horizon={horizon} rule={false} />
+      : <TaskLine task={task} theme={theme} layout={layout} grouped={grouped} waitOutcome={waitOutcome} horizon={horizon} wait={wait} />;
     return grouped ? <View key={task.id} style={header !== null && index === 0 ? { borderTopWidth: 0.5, borderTopColor: dividerColor(colors) } : undefined}>{row}</View>
       : <TintedCard key={task.id} colors={colors} layout={layout} tone={taskTone(task, isActiveTask(task) ? waitOutcome : undefined)}>{row}</TintedCard>;
   });

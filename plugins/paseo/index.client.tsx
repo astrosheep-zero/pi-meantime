@@ -1,6 +1,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { MeantimeBoard } from "./client/board.js";
+import { CodemodeCard } from "./client/codemode-card.js";
 import { MeantimeTaskCard } from "./client/task-card.js";
+import { codemodeCardSchema, recognizeCodemodeCall } from "./shared/codemode.js";
 import { cardDataSchema, recognizeTimelineToolCall } from "./shared/tasks.js";
 
 export default function contribute(client: PluginClientContext) {
@@ -26,6 +28,20 @@ export default function contribute(client: PluginClientContext) {
       version: 1,
       schema: cardDataSchema,
       Component: MeantimeTaskCard,
+    }),
+    client.addTimelineTransformer({
+      id: "codemode-call",
+      query: { itemType: "tool_call" },
+      transform({ item }) {
+        const data = recognizeCodemodeCall(item);
+        return data ? { items: [{ type: "plugin", kind: "codemode-call", version: 1, data }] } : undefined;
+      },
+    }),
+    client.addTimelineRenderer({
+      kind: "codemode-call",
+      version: 1,
+      schema: codemodeCardSchema,
+      Component: CodemodeCard,
     }),
     client.addWorkspacePanel({
       id: "meantime-board",

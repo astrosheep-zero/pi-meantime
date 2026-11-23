@@ -5,7 +5,8 @@ import { Text, View } from "react-native";
 import type { TaskSummary } from "../shared/tasks.js";
 import { foldItem, sortTasks } from "../shared/tasks.js";
 import { TintedCard } from "./card.js";
-import { secondaryColor, typeStyle } from "./rows.js";
+import { secondaryColor } from "./rows.js";
+import { typography } from "./typography.js";
 import { Pip, StatusRule } from "./task-view.js";
 import { ListCard, ListTitle } from "./task-card.js";
 import { loadBoardTasks } from "./board-data.js";
@@ -65,12 +66,12 @@ export function MeantimeBoard({ agentId, theme, layout }: PluginAgentPanelProps)
     {error ? <TintedCard colors={colors} tone="bad" layout={layout}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Pip tone="bad" colors={colors} />
-        <ListTitle colors={colors} layout={layout} flex />
+        <ListTitle theme={theme} layout={layout} flex />
       </View>
       <StatusRule colors={colors} />
-      <Text style={{ ...typeStyle(layout.platform, "body"), color: secondaryColor(colors) }}>{error}</Text>
+      <Text style={{ ...typography(theme, layout.platform).code, color: secondaryColor(colors) }}>{error}</Text>
     </TintedCard> : null}
-    {tasks ? <ListCard colors={colors} layout={layout} data={{ source: "meantime", action: "list", tasks: [...tasks], total: tasks.length, remainingCount: 0, live: true }}
+    {tasks ? <ListCard theme={theme} layout={layout} data={{ source: "meantime", action: "list", tasks: [...tasks], total: tasks.length, remainingCount: 0, live: true }}
       hint="Ask the agent to cancel a task." /> : null}
   </ScrollView>;
 }

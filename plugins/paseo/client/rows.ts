@@ -98,26 +98,7 @@ export function stateText(state: string): string {
   }
 }
 
-/** Cross-platform monospace: SF Mono first on web matches the native macOS terminal face. */
-export function monoFont(platform: "ios" | "android" | "web"): string {
-  if (platform === "ios") return "Menlo";
-  if (platform === "android") return "monospace";
-  return '"SF Mono", SFMono-Regular, Menlo, ui-monospace, Consolas, monospace';
-}
-
-export function uiFont(platform: "ios" | "android" | "web"): string | undefined {
-  return platform === "web" ? '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif' : undefined;
-}
-
-/** The three card type tokens. Command and body stay monospace; meters and headings use the crisp UI sans face. */
 export const headStyle: TextStyle = { fontWeight: "600" };
-export function typeStyle(platform: "ios" | "android" | "web", kind: "title" | "body" | "meta", prose = false): TextStyle {
-  const sans = prose || kind === "meta";
-  return { ...(sans ? (uiFont(platform) ? { fontFamily: uiFont(platform) } : {}) : { fontFamily: monoFont(platform), letterSpacing: -0.15 }),
-    fontSize: kind === "title" || kind === "body" ? 13 : 11.5,
-    lineHeight: kind === "meta" ? 16 : 17.5, fontWeight: prose ? "600" : "400",
-    ...(kind === "meta" ? { fontVariant: ["tabular-nums"] } : {}) };
-}
 
 /** Snapshot only. A creation time without an end is not an elapsed duration. */
 export function formatElapsed(task: TaskSummary): string | undefined {

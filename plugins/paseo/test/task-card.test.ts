@@ -15,12 +15,12 @@ export function render(data) {
 }
 // The list card answers collapsed; this renders its pressed-open state.
 export function renderList(data, openTask = false) {
- return renderToStaticMarkup(<ListCard data={data} colors={theme.colors} layout={layout} defaultOpen openTask={openTask}/>);
+ return renderToStaticMarkup(<ListCard data={data} theme={theme} layout={layout} defaultOpen openTask={openTask}/>);
 }
 // Node renders statically: no press can be dispatched, so the same row is
 // rendered in its expanded state to exercise the inline drawer.
 export function renderLine(task) {
- return renderToStaticMarkup(<TaskLine task={task} colors={theme.colors} layout={layout} defaultOpen/>);
+ return renderToStaticMarkup(<TaskLine task={task} theme={theme} layout={layout} defaultOpen/>);
 }`, loader: "tsx", resolveDir: new URL("..", import.meta.url).pathname },
   bundle: true, write: false, platform: "node", format: "cjs", alias: { "react-native": "react-native-web" },
   plugins: [{ name: "host-rn-stub", setup(b) {

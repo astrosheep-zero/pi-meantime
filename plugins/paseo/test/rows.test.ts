@@ -19,10 +19,10 @@ import {MeantimeTaskCard} from './client/task-card.tsx';
 const theme = {colors:{surface0:'#fff',surface1:'#f4f5f4',foreground:'#111',foregroundMuted:'#777',border:'#ccc',statusWarning:'#b7791f',statusDanger:'#c2412d'}};
 const layout = {compact:true,platform:'web'};
 const draw = (element) => renderToStaticMarkup(element);
-export const row = (task) => draw(<TaskLine task={task} colors={theme.colors} layout={layout}/>);
-export const detail = (task) => draw(<TaskLine task={task} colors={theme.colors} layout={layout} defaultOpen/>);
-export const openRow = (task) => draw(<TaskLine task={task} colors={theme.colors} layout={layout} defaultOpen/>);
-export const table = (tasks) => draw(<TaskTable tasks={tasks} colors={theme.colors} layout={layout}/>);
+export const row = (task) => draw(<TaskLine task={task} theme={theme} layout={layout}/>);
+export const detail = (task) => draw(<TaskLine task={task} theme={theme} layout={layout} defaultOpen/>);
+export const openRow = (task) => draw(<TaskLine task={task} theme={theme} layout={layout} defaultOpen/>);
+export const table = (tasks) => draw(<TaskTable tasks={tasks} theme={theme} layout={layout}/>);
 export const emptyWait = () => draw(<MeantimeTaskCard item={{data:{source:'meantime',action:'wait',tasks:[]}}} theme={theme} layout={layout}/>);`,
   loader: "tsx", resolveDir: new URL("..", import.meta.url).pathname },
   bundle: true, write: false, platform: "node", format: "cjs", alias: { "react-native": "react-native-web" },
