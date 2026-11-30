@@ -3,8 +3,6 @@ import type { Json, Mode, Outcome, Result, ScopeResult, Update } from './protoco
 import { isRecord } from './schema.ts';
 import { TASK_ID, newTaskId, truncateUtf8 } from './store.ts';
 
-const USER_STEER_GRACE_MS = 3000;
-
 export type TaskState = 'running' | 'cancel_requested' | 'completed' | 'failed' | 'cancelled' | 'outcome_unknown';
 export type DetachReason = 'explicit' | 'shortcut' | 'steer' | 'timeout';
 export interface Snapshot {
@@ -54,6 +52,7 @@ export interface RuntimeSink {
   notify(tasks: Snapshot[]): void | false;
   changed?(): void;
   index(change: IndexChange): void;
+  hasPendingSteer?(): boolean;
 }
 // Reloaded modules share only admission; old non-cooperative producers retain
 // their slot until they settle, without retaining a successor's Pi context.
@@ -124,7 +123,7 @@ export class TaskRuntime {
     const task: Task = { meta, callId: request.callId, controller: new AbortController(), published: false,
       viewSettled: false, canDetach: request.canDetach, notifyAttempts: 0, waiters: 0, deliveryPersisted: false,
       codemodeRootId: request.codemodeRootId, onDetach: request.onDetach,
-      steerAfter: performance.now() + USER_STEER_GRACE_MS };
+      steerAfter: request.userDetach === 'steer' ? 0 : performance.now() + this.config.steerGraceMs };
     const view = new Promise<View>(resolve => { task.resolveView = resolve; });
     this.tasks.set(id, task); leases().add(id);
     if (request.scope) {
@@ -353,9 +352,9 @@ export class TaskRuntime {
       // has no `done`, and Promise.race(undefined) would settle immediately
       // even though nothing actually finished.
       const live = tasks.filter(task => task.meta.localRunning).map(task => task.done!);
-      const outcome = await this.waitUntil(mode === 'any'
-        ? (live.length > 0 ? Promise.race(live) : undefined)
-        : Promise.all(tasks.map(task => task.meta.localRunning ? task.done : undefined)), timeoutMs, signal);
+      const outcome = await this.waitUntil(live.length > 0
+        ? (mode === 'any' ? Promise.race(live) : Promise.all(live))
+        : undefined, timeoutMs, signal);
       const settled: { task: Snapshot; result?: Result }[] = [], pending: Snapshot[] = [];
       for (const task of tasks) {
         const snapshot = this.get(task.meta.id);
@@ -377,6 +376,7 @@ export class TaskRuntime {
   }
   private async waitUntil(done: Promise<unknown> | undefined, timeoutMs: number, signal?: AbortSignal): Promise<'settled' | 'timeout' | 'interrupted'> {
     if (!done || timeoutMs <= 0) return 'settled';
+    if (this.sink.hasPendingSteer?.()) return 'interrupted';
     {
       let timer: ReturnType<typeof setTimeout> | undefined;
       let onAbort: (() => void) | undefined;

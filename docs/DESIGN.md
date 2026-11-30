@@ -42,7 +42,7 @@ outputSchema 在原生 Schema 存在时扩为“原生输出或后台句柄”�
 
 重注册、MCP 重连和撤回/恢复通过同步 refresh → reconcile → 必要时再 refresh 处理，不轮询或重复包装；CodeMode 的认领也走这条路径，runner 重建后重新识别 `builtin:codemode`，dispose 只恢复仍属于本扩展的 execute 包装。关闭先停止 admission，再关闭 runtime，最后 dispose：撤销代次并按属性归属恢复。每个 session 仅一个常驻 after fence，换 runner 只换代次 token，不捕获前代 adapter。before 在权限链前写入 frame，挂起审批跨 reload 仍保留旧 token；execute/after 只接受当前代次，旧 frame 不向新代次捐赠 admission。after 消费 frame 并隔离旧结果；对象/数组 frame 以 `context.args` 为 WeakMap 键，未执行的对象 frame 随 validated args 回收；primitive-root 用 ID fallback，由 after / `tool_execution_end` 清理，最终 shutdown 后晚到 no-after 标记待 session GC。ID fallback 不承诺重叠复用 ID 的隔离，对象 fence 按 args 身份隔离。不再订阅 `tool_call`，也不维护 start 表或 host.start 关联；`tool_execution_start` 只记录 steer 父链，`tool_execution_end` 发布句柄并清理 primitive fallback；两者都不再保存 raw。before 按代次安装并在 dispose 恢复原 descriptor/原型 lookup；after fence 永久保留。会话替换重新绑定，runner / loader runtime 身份及代次检查阻止旧 finalizer、嵌套分派、索引和通知进入新 runtime。
 
-用户 steer、快捷键和 detach 命令仍共用 runtime 门槛；输入返回 continue，不 abort 或 consume/resubmit。提前的用户意图只沿仍存活的调用及父链继承，不传给新回合或新会话。UI 审批期间及 ui_prompt_end 后一轮 setImmediate 屏障暂停 detach / 通知，避免把菜单关闭当作批准。`foreground` 只关闭计时转后台。print/json 的 auto 保持前台，background 报错。
+手动 detach（快捷键 / `/meantime detach`）沿仍存活的调用及父链继承；steer 改为读取宿主队列状态（`session.getSteeringMessages()` + 扩展自有未消费 custom steer 跟踪，由 `queue_update` / `message_start` / `clearQueue` / `agent_settled` 维护），不再依赖脉冲记忆。运行中收到 steer 按 `steerGraceMs`（默认 3000ms）让出；启动时已有 pending steer 的新工具（0ms 立即脱离，仍过审批与索引门槛）和 `wait` 入口直接打断返回 `interrupted`；输入返回 continue，不 abort 或 consume/resubmit。UI 审批期间及 ui_prompt_end 后一轮 setImmediate 屏障暂停 detach / 通知，避免把菜单关闭当作批准。`foreground` 只关闭计时转后台。print/json 的 auto 保持前台，background 报错。
 
 ## 保存、通知与取消
 

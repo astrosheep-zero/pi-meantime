@@ -80,9 +80,6 @@ const loader = new sdk.DefaultResourceLoader({ cwd: root, agentDir: root, settin
       } });
     pi.on('tool_call', async e => {
       hooks.push({ kind: 'call', id: e.toolCallId, parent: e.parentToolCallId, generation: ownGeneration });
-      // Trigger while the root is still in the permission pipeline. This also
-      // checks inherited user intent without racing QuickJS worker startup.
-      if (e.toolCallId === 'manual-steer') await session.steer('redirect without abort', undefined, { source: 'rpc' });
       if (e.toolCallId === 'manual-command' || e.toolCallId.startsWith('unsafe-root-')) await session.prompt('/meantime detach');
     });
     pi.on('tool_result', e => {
@@ -245,7 +242,7 @@ try {
   await bounded(session.reload(), 'reload with automatic detach off'); bindStream();
   assert.deepEqual(Object.getOwnPropertyDescriptors(originalDefinition), originalDescriptors, 'retired builtin fully restored');
 
-  // Exercise the real native root with inherited steer, but advance its common
+  // Exercise the real native root with mid-flight steer, advancing its common
   // runtime clock/timer deterministically. Worker startup is still a real barrier.
   await workersExited('native workers exited before steer clock');
   gate('steer');
@@ -257,6 +254,7 @@ try {
     const pending = prompt('codemode', { code: 'let local=1; try { const a=await tools.hold({key:"steer",__meantime__:"foreground"}); local+=a.value; const b=await tools.second({value:local}); return b.value; } finally { text("STEER_FINALLY_ONCE"); }' }, 'manual-steer').then(value => { steerReturned = true; return value; });
     await bounded(starts.get('steer').promise, 'steer child started before deadline');
     await new Promise(resolve => setImmediate(resolve));
+    await session.steer('redirect without abort', undefined, { source: 'rpc' });
     tick(1000); await session.steer('repeated redirect', undefined, { source: 'rpc' });
     tick(1999);
     assert.equal(steerReturned, false, 'native root must remain foreground until 3s, even after repeated steer');

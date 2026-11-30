@@ -44,6 +44,8 @@ const prepareLoadout: NonNullable<ToolDefinition['prepareLoadout']> = current =>
 
 // Completion staging and consumption use public AgentSession methods/events.
 const deliveryHost: DeliveryHost = session;
+const steeringQueue: readonly string[] = session.getSteeringMessages();
+const clearedQueue: { steering: string[]; followUp: string[] } = session.clearQueue();
 host.on('turn_end', () => ({ continue: true }));
 
 // Public TSchema does not promise a string index signature. The schema boundary
@@ -83,5 +85,5 @@ host.registerCommand('invalid', { description: 'compile-only', handler() {} });
 // @ts-expect-error SDK KeyId rejects an arbitrary string.
 host.registerShortcut('not-a-real-key', { description: 'compile-only', handler() {} });
 
-void [entry, host, deliveryHost, sdkTool, toolContext, toolLoadout, registry, emitted, readonlyJson,
+void [entry, host, deliveryHost, steeringQueue, clearedQueue, sdkTool, toolContext, toolLoadout, registry, emitted, readonlyJson,
   invalidGuidelines, invalidUsage];

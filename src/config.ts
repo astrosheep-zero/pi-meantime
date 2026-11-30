@@ -12,6 +12,7 @@ export interface Config {
   maxRetained: number;
   shutdownGraceMs: number;
   notifyDebounceMs: number;
+  steerGraceMs: number;
   detachOnSteer: boolean;
 }
 export const DEFAULT_CONFIG: Config = {
@@ -23,6 +24,7 @@ export const DEFAULT_CONFIG: Config = {
   maxRetained: 128,
   shutdownGraceMs: 1000,
   notifyDebounceMs: 50,
+  steerGraceMs: 3000,
   detachOnSteer: true,
 };
 export function validateConfig(raw: unknown): Config {
@@ -34,7 +36,7 @@ export function validateConfig(raw: unknown): Config {
   }
   const bounds: [keyof Config, number, number][] = [
     ['autoDetachMs', 0, 2_147_483_647], ['explicitDetachMs', 0, 60_000], ['maxRunning', 1, 32], ['maxRetained', 1, 512],
-    ['shutdownGraceMs', 0, 10_000], ['notifyDebounceMs', 0, 5000],
+    ['shutdownGraceMs', 0, 10_000], ['notifyDebounceMs', 0, 5000], ['steerGraceMs', 0, 60_000],
   ];
   for (const [key, min, max] of bounds) {
     const n = config[key];

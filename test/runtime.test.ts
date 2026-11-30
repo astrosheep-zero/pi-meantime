@@ -112,14 +112,14 @@ test('auto timeout detaches, never aborts the producer', async () => {
     assert.equal(h.runtime.tasks.get(view.task.id)!.steerTimer, undefined);
   } finally { work.resolve(ok()); await h.close(); }
 });
-for (const native of [false, true]) test(`${native ? 'native root inherited' : 'ordinary'} steer waits for its monotonic admission deadline without extending or replaying`, async t => {
+for (const native of [false, true]) test(`${native ? 'native root' : 'ordinary'} mid-flight steer waits for its monotonic admission deadline without extending or replaying`, async t => {
   const clock = steerClock(t);
   let wall = 1_000_000; t.mock.method(Date, 'now', () => wall);
   const h = runtimeHarness({ autoDetachMs: 0 }); const work = deferred<Outcome>(), entered = deferred<void>();
   const parent = new AbortController(); let signal: AbortSignal | undefined, executions = 0;
   try {
     const wait = h.runtime.run({ tool: native ? 'codemode' : 'long', kind: 'tool', callId: 'c1', mode: 'auto', canDetach: true,
-      ...(native ? { codemodeRootId: 'c1', userDetach: 'steer' as const } : {}), parentSignal: parent.signal,
+      ...(native ? { codemodeRootId: 'c1' } : {}), parentSignal: parent.signal,
       execute: s => { executions++; signal = s; entered.resolve(); return work.promise; } });
     await entered.promise; await new Promise<void>(resolve => setImmediate(resolve));
     const task = [...h.runtime.tasks.values()][0]!;
@@ -137,6 +137,56 @@ for (const native of [false, true]) test(`${native ? 'native root inherited' : '
     work.resolve(ok('continued once'));
     assert.match(JSON.stringify((await h.runtime.wait(view.task.id, 1000)).result), /continued once/);
   } finally { work.resolve(ok()); await h.close(); }
+});
+
+test('pre-existing steer at admission detaches immediately without waiting for steerGraceMs, still behind approval gate', async t => {
+  const clock = steerClock(t);
+  const h = runtimeHarness({ autoDetachMs: 0, steerGraceMs: 3000 });
+  const work1 = deferred<Outcome>(), work2 = deferred<Outcome>();
+  try {
+    const immediate = h.runtime.run({ tool: 'late', kind: 'tool', callId: 'c1', mode: 'auto', canDetach: true,
+      userDetach: 'steer', execute: () => work1.promise });
+    const view1 = await immediate;
+    assert.equal(view1.kind, 'handle'); assert.equal(view1.task.detachReason, 'steer');
+    assert.equal(h.runtime.tasks.get(view1.task.id)!.steerTimer, undefined);
+
+    h.runtime.prompt(true);
+    const gated = h.runtime.run({ tool: 'guarded', kind: 'tool', callId: 'c2', mode: 'auto', canDetach: true,
+      userDetach: 'steer', execute: () => work2.promise });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.runtime.list().find(task => task.tool === 'guarded')!.delivery, 'foreground');
+    h.runtime.prompt(false);
+    const view2 = await gated;
+    assert.equal(view2.kind, 'handle'); assert.equal(view2.task.detachReason, 'steer');
+    clock.tick(0);
+  } finally { work1.resolve(ok()); work2.resolve(ok()); await h.close(); }
+});
+
+test('steerGraceMs: 0 detaches mid-flight tools immediately and pending steer interrupts new waits', async () => {
+  let pendingSteer = false;
+  const h = runtimeHarness({ autoDetachMs: 0, steerGraceMs: 0 });
+  const runtime = new TaskRuntime(h.config, {
+    notify: () => {},
+    index: () => {},
+    hasPendingSteer: () => pendingSteer,
+  });
+  const work = deferred<Outcome>();
+  try {
+    const running = runtime.run({ tool: 'mid', kind: 'tool', callId: 'c1', mode: 'auto', canDetach: true, execute: () => work.promise });
+    await Promise.resolve();
+    assert.equal(runtime.detachAll('steer'), 1);
+    const view = await running;
+    assert.equal(view.kind, 'handle'); assert.equal(view.task.detachReason, 'steer');
+    pendingSteer = true;
+    const single = await runtime.wait(view.task.id, 60_000);
+    assert.equal(single.waitOutcome, 'interrupted'); assert.equal(single.result, undefined);
+    const many = await runtime.waitMany([view.task.id], 'all', 60_000);
+    assert.equal(many.waitOutcome, 'interrupted'); assert.equal(many.pending.length, 1);
+    assert.equal((await runtime.wait(view.task.id, 0)).waitOutcome, undefined, 'timeout 0 stays non-blocking snapshot');
+    work.resolve(ok('done')); await runtime.tasks.get(view.task.id)!.done;
+    const settled = await runtime.wait(view.task.id, 60_000);
+    assert.equal(settled.waitOutcome, undefined); assert.ok(settled.result);
+  } finally { work.resolve(ok()); await runtime.close(); await h.close(); }
 });
 
 test('steer after the startup deadline detaches immediately, with no new timer', async t => {

@@ -15,6 +15,8 @@ export interface HostSession extends DeliveryHost {
   readonly sessionManager?: Pick<SessionManager, 'appendUsage' | 'getEntries'>;
   getAllTools: PiHost['getAllTools'];
   getToolDefinition(name: string): Tool | undefined;
+  getSteeringMessages(): readonly string[];
+  clearQueue?(): { steering: string[]; followUp: string[] };
   readonly agent: { toolExecution?: 'parallel' | 'sequential' };
   sendCustomMessage: AgentSession['sendCustomMessage'];
   readonly extensionRunner: object;

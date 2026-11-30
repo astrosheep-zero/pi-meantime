@@ -15,8 +15,9 @@
 | `pi-agent-core.runToolCall` | carrier 执行、原生错误转换及最终结果处理 |
 | `ctx.executeTool()` / `ctx.tools` | job 上下文保留原生嵌套分派和可调用性 |
 | `input` / `registerShortcut` | steer 返回 continue；快捷键请求 detach |
+| `session.getSteeringMessages()` / `session.clearQueue()` | 读取宿主 pending steer 状态，并在清空队列时同步清除未消费的 custom steer 跟踪 |
 | `session._beforeToolCall` | 进入原生权限链前按代次记录 validated args 的弱身份、raw 和 parent；不决定/不重跑权限 |
-| `tool_execution_start/end` | start 记录 steer 父链；end 发布句柄、清理 primitive fallback；不再保存 raw |
+| `tool_execution_start/end` | start 记录手动 detach 父链；end 发布句柄、清理 primitive fallback；不再保存 raw |
 | `ui_prompt_start/end` | 审批期间暂停 detach 和通知 |
 | `session.sendCustomMessage()` / `session.subscribe()` / `ctx.isIdle()` | streaming 期间保留自有 outbox，公开边界 `triggerTurn:false` 暂存；普通 idle 完成主动 `triggerTurn:true` 唤起，未消费失败退避改 append-only，Stop 禁止自动唤起并取消 retry；仅公开 message_end 确认消费，消息 append 后才持久化 delivered |
 | `appendEntry()` | 非模型上下文的任务索引 |

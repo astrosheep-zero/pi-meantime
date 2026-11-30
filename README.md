@@ -29,7 +29,7 @@ pi -e ./index.ts
 
 ## 人怎么用
 
-正常让模型执行工具即可。默认从前台开始，运行超过 **90 秒**自动转后台；用户发送 steer 输入（或外部真正触发新一轮的流式 `customMessage` steer）会按任务启动后的 **3 秒**期限释放前台等待，重复 steer 不延长期限，wait 等待会立即释放。后台完成通知在扩展自己的 outbox 等待公开交接边界，不会促使前台任务让出，也不会打断其他任务的 wait。上述交接都不取消或重放执行；**Ctrl+Shift+B**、`/meantime detach` 和显式 `"background"` 不受用户 steer 的三秒期限限制。`"foreground"` 只关闭计时转后台；所有转后台仍须通过审批、调用进入和索引保存门槛。
+正常让模型执行工具即可。默认从前台开始，运行超过 **90 秒**自动转后台；对已在运行中的工具，用户发送 steer 输入（或外部真正触发新一轮的流式 `customMessage` steer）会按任务启动后的 `steerGraceMs`（默认 **3 秒**）期限释放前台等待，重复 steer 不延长期限；若工具或 `meantime(action="wait")` 启动时宿主已有未消费的 pending steer（如思考期或前序串行工具期间已排队的 steer），则会 0ms 立即释放前台等待，直到该 steer 被消费或 `clearQueue()` 清空。后台完成通知在扩展自己的 outbox 等待公开交接边界，不会促使前台任务让出，也不会打断其他任务的 wait。上述交接都不取消或重放执行；**Ctrl+Shift+B**、`/meantime detach` 和显式 `"background"` 不受 `steerGraceMs` 限制。`"foreground"` 只关闭计时转后台；所有转后台仍须通过审批、调用进入和索引保存门槛。
 
 | 命令 | 用途 |
 |---|---|
@@ -128,13 +128,14 @@ ID 用实际返回值替换；支持唯一前缀，可省略 `mt_`，有歧义�
     "include": ["*"],
     "exclude": [],
     "autoDetachMs": 90000,
+    "steerGraceMs": 3000,
     "detachOnSteer": true,
     "maxRunning": 4
   }
 }
 ```
 
-`autoDetachMs: 0` 关闭计时转后台；`detachOnSteer: false` 只关闭 steer 触发。完整配置与约束见 [src/config.ts](src/config.ts)。
+`autoDetachMs: 0` 关闭计时转后台；`steerGraceMs: 0` 让运行中工具在 steer 到达时立即让出；`detachOnSteer: false` 关闭 steer 触发。完整配置与约束见 [src/config.ts](src/config.ts)。
 
 ## 开发与验证
 

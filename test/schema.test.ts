@@ -63,5 +63,6 @@ test('global settings meantime section controls config without consuming unrelat
 });
 
 test('configuration rejects unsafe or unknown options', () => {
-  for (const value of [{ maxRunning: 0 }, { maxRunning: NaN }, { autoDetachMs: -1 }, { typo: true }, { include: [3] }]) assert.throws(() => validateConfig(value));
+  for (const value of [{ maxRunning: 0 }, { maxRunning: NaN }, { autoDetachMs: -1 }, { steerGraceMs: -1 }, { steerGraceMs: 60_001 }, { typo: true }, { include: [3] }]) assert.throws(() => validateConfig(value));
+  assert.equal(validateConfig({ steerGraceMs: 0 }).steerGraceMs, 0);
 });

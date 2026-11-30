@@ -227,25 +227,66 @@ test('early manual detach survives later steer and follows the live call, not a 
   } finally { approval.resolve(); work.resolve(ok().result); await h.close(); }
 });
 
-test('steer inherited before permission admission gets the full startup window after approval', async t => {
-  const approval = deferred<void>(), entered = deferred<void>(), work = deferred<Result>(), started = deferred<void>();
-  let now = 1000, effects = 0; let signal: AbortSignal | undefined;
-  t.mock.method(performance, 'now', () => now);
-  const h = await setup([basicTool('mcp__held', (_id, _args, s) => { effects++; signal = s; started.resolve(); return work.promise; })]);
+test('pending steer before permission admission detaches immediately after approval without extra grace', async () => {
+  const approval = deferred<void>(), entered = deferred<void>(), work = deferred<Result>();
+  let effects = 0; let signal: AbortSignal | undefined;
+  const h = await setup([basicTool('mcp__held', (_id, _args, s) => { effects++; signal = s; return work.promise; })]);
   h.pi.on('tool_call', async event => { if (event.toolName === 'mcp__held') { entered.resolve(); await approval.promise; } });
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const tick = (ms: number) => { now += ms; t.mock.timers.tick(ms); };
   try {
     const original = h.pi.call('mcp__held', {}); await entered.promise;
-    await h.pi.emit('input', { type: 'input', text: 'next', source: 'rpc', streamingBehavior: 'steer' });
-    tick(3000);
+    await h.pi.steer('next');
     assert.equal(effects, 0); assert.deepEqual((h.instance.inspect() as { tasks: Snapshot[] }).tasks, []);
-    approval.resolve(); await started.promise; await new Promise<void>(resolve => setImmediate(resolve));
-    tick(2999);
-    assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks[0]!.delivery, 'foreground');
-    tick(1); assert.equal(snapshot(await original).detachReason, 'steer');
+    approval.resolve();
+    assert.equal(snapshot(await original).detachReason, 'steer');
     assert.equal(effects, 1); assert.equal(signal!.aborted, false); assert.equal(h.pi.abortCalls, 0);
   } finally { approval.resolve(); work.resolve(ok().result); await h.close(); }
+});
+
+test('pending user and custom steer detach late tools and interrupt late waits until consumed or cleared', async () => {
+  const works = Array.from({ length: 6 }, () => deferred<Result>());
+  const h = await setup(works.map((w, i) => basicTool(`mcp__t${i + 1}`, () => w.promise)));
+  const expectForeground = async (name: string, work: ReturnType<typeof deferred<Result>>, label: string) => {
+    const running = h.pi.call(name, {});
+    await until(() => h.pi.trace.some(e => e.type === 'execute' && e.name === name));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks.find(t => t.tool === name)!.delivery, 'foreground');
+    work.resolve(ok(label).result);
+    assert.equal(((await running).result.structuredContent as { task?: unknown } | undefined)?.task, undefined);
+  };
+  try {
+    // User steer queued before any tool or wait starts (e.g., during model thinking).
+    await h.pi.steer('stop and pivot');
+    const lateTool = await h.pi.call('mcp__t1', {});
+    const { id } = snapshot(lateTool);
+    assert.equal(snapshot(lateTool).detachReason, 'steer');
+    const lateWait = await h.pi.call('meantime', { action: 'wait', ids: [id], timeout: 600 });
+    assert.equal((lateWait.result.details as { waitOutcome?: string }).waitOutcome, 'interrupted');
+
+    // Once consumed, new tools stay foreground.
+    h.pi.consumeSteer();
+    await expectForeground('mcp__t2', works[1]!, 'fg2');
+
+    // Custom steer stays pending across unrelated same-customType message_start, clears on matching message_start.
+    h.pi.isStreaming = true;
+    const customPayload = { customType: 'ext', content: 'steer-body', display: true, details: { tag: 1 } };
+    await h.pi.sendCustomMessage(customPayload, { deliverAs: 'steer', triggerTurn: true });
+    h.pi.emitSession({ type: 'message_start', message: { role: 'custom', customType: 'ext', content: 'other-body', details: { tag: 2 } } });
+    assert.equal(snapshot(await h.pi.call('mcp__t3', {})).detachReason, 'steer');
+    h.pi.emitSession({ type: 'message_start', message: { role: 'custom', customType: 'ext', content: 'steer-body', details: customPayload.details } });
+    await expectForeground('mcp__t4', works[3]!, 'fg4');
+
+    // clearQueue clears both custom steer and user steer before the next tool starts.
+    await h.pi.sendCustomMessage({ customType: 'ext', content: 'cleared-custom', display: true }, { deliverAs: 'steer', triggerTurn: true });
+    h.pi.clearQueue();
+    await expectForeground('mcp__t5', works[4]!, 'fg5');
+
+    await h.pi.steer('cancelled steer');
+    h.pi.clearQueue();
+    await expectForeground('mcp__t6', works[5]!, 'fg6');
+  } finally {
+    for (const w of works) w.resolve(ok().result);
+    await h.close();
+  }
 });
 
 for (const trigger of ['steer', 'custom', 'shortcut', 'command'] as const) test(`${trigger} releases pending waits without cancelling or observing unfinished work`, async () => {

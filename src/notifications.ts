@@ -5,7 +5,8 @@ import { isRecord } from './schema.ts';
 type Message = Parameters<AgentSession['sendCustomMessage']>[0];
 export interface DeliveryEvent {
   type: string;
-  message?: { role: string; customType?: string; details?: unknown };
+  message?: { role: string; customType?: string; content?: unknown; details?: unknown };
+  steering?: readonly string[];
 }
 export interface DeliveryHost {
   subscribe(listener: (event: DeliveryEvent) => void): () => void;

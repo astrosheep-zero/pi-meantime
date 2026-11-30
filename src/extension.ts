@@ -134,29 +134,39 @@ function storedResult(task: Snapshot, source: Result, budget?: { remaining: numb
 export function install(pi: PiHost, options: InstallOptions): { dispose(): Promise<void>; inspect(): unknown } {
   const { config } = options;
   let host: ReturnType<typeof manageTools> | undefined;
-  // Only live public call identities may donate intent to later nested calls.
-  const calls = new Map<string, { parent?: string; intent?: 'steer' | 'shortcut' }>();
-  function markCallsDetach(reason: 'steer' | 'shortcut'): void {
-    for (const call of calls.values()) if (reason === 'shortcut' || call.intent !== 'shortcut') call.intent = reason;
+  // Only live public call identities may donate manual detach intent to later nested calls.
+  const calls = new Map<string, { parent?: string; detach?: boolean }>();
+  let currentSession: HostSession | undefined;
+  let pendingCustomSteers: { customType: string; content: unknown; details: unknown }[] = [];
+  function hasPendingSteer(): boolean {
+    if (!config.detachOnSteer || !live) return false;
+    return (currentSession?.getSteeringMessages().length ?? 0) > 0 || pendingCustomSteers.length > 0;
   }
-  function userDetach(reason: 'steer' | 'shortcut'): number {
-    markCallsDetach(reason);
+  function steerArrived(): void {
+    if (!config.detachOnSteer) return;
     runtime?.releaseWaiters();
-    return runtime?.detachAll(reason) ?? 0;
+    runtime?.detachAll('steer');
   }
-  function inheritedDetach(id: string): 'steer' | 'shortcut' | undefined {
+  function manualDetach(): number {
+    for (const call of calls.values()) call.detach = true;
+    runtime?.releaseWaiters();
+    return runtime?.detachAll('shortcut') ?? 0;
+  }
+  function inheritedManualDetach(id: string): boolean {
     let call = calls.get(id);
     while (call) {
-      if (call.intent) return call.intent;
+      if (call.detach) return true;
       call = call.parent ? calls.get(call.parent) : undefined;
     }
-    return undefined;
+    return false;
   }
   const diagnostics = new Map<string, string>();
   const disposers: (() => void)[] = [];
   let runtime: TaskRuntime | undefined;
   let delivery: CompletionDelivery | undefined;
   let restoreSend: (() => void) | undefined;
+  let restoreClear: (() => void) | undefined;
+  let unsubscribeSession: (() => void) | undefined;
   let currentCtx: Context | undefined;
   let currentOwner: string | undefined;
   let live = false;
@@ -261,7 +271,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     return r.run({ tool: call.name, kind: shell ? 'bash' : 'tool', callId: call.id,
       mode: call.mode, ...(shell && typeof call.args.command === 'string' ? { command: call.args.command } : { args: call.args }),
       canDetach: interactive(call.ctx) && call.canDetach, parentSignal: call.signal, onUpdate: call.update,
-      userDetach: inheritedDetach(call.id), execute: call.execute,
+      userDetach: inheritedManualDetach(call.id) ? 'shortcut' : hasPendingSteer() ? 'steer' : undefined, execute: call.execute,
       codemodeRootId: call.codemodeRootId, onDetach: call.onDetach, onSettled: call.onSettled,
       scope: call.scope, finalize: call.finalize,
     }).then(view => foregroundOrHandle(view, config.autoDetachMs));
@@ -431,7 +441,9 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     ctx.ui.setWidget('bg-control', undefined);
     const boundOwner = currentOwner;
     const session = (options.connect ?? captureSession)(pi);
+    currentSession = session; pendingCustomSteers = [];
     const sendCustomMessage = session.sendCustomMessage.bind(session);
+    const clearQueue = session.clearQueue?.bind(session);
     const records = new Map<string, TaskRecord>();
     // Jobs are real side effects shared by this session's branches. Forks copy
     // entries but have a new owner, so they never adopt the original jobs.
@@ -456,6 +468,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     const created: TaskRuntime = new TaskRuntime(config, {
       notify(tasks) { return boundDelivery.send(tasks); },
       changed() { updateStatus(); refreshPanel?.(); },
+      hasPendingSteer,
       index(change) {
         if (!live || runtime !== created || currentOwner !== boundOwner) throw new Error('Stale task index target');
         if ('completion' in change && change.completion.result) {
@@ -500,17 +513,42 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
         };
     }, sendCustomMessage);
     delivery = boundDelivery;
+    unsubscribeSession = session.subscribe(event => {
+      if (!live || runtime !== created) return;
+      if (event.type === 'queue_update' && event.steering && event.steering.length > 0) {
+        steerArrived();
+      } else if (event.type === 'message_start' && event.message?.role === 'custom' && pendingCustomSteers.length > 0) {
+        const msg = event.message;
+        const index = pendingCustomSteers.findIndex(entry =>
+          entry.customType === msg.customType && entry.details === msg.details
+          && (entry.content == null ? Array.isArray(msg.content) && msg.content.length === 0 : entry.content === msg.content));
+        if (index >= 0) pendingCustomSteers.splice(index, 1);
+      }
+    });
+    restoreClear = clearQueue ? override(session, 'clearQueue', function (this: HostSession) {
+      pendingCustomSteers = [];
+      return clearQueue();
+    }) : undefined;
     restoreSend = override(session, 'sendCustomMessage', function (this: HostSession, message, opts) {
-      const pending = sendCustomMessage(message, opts);
-      if (config.detachOnSteer && opts?.triggerTurn !== false
-        && opts?.deliverAs !== 'followUp' && opts?.deliverAs !== 'nextTurn'
-        && this.isStreaming) userDetach('steer');
+      const customSteer = config.detachOnSteer && opts?.triggerTurn !== false
+        && opts?.deliverAs !== 'followUp' && opts?.deliverAs !== 'nextTurn' && this.isStreaming
+        ? { customType: message.customType, content: message.content, details: message.details } : undefined;
+      if (customSteer) pendingCustomSteers.push(customSteer);
+      let pending: ReturnType<HostSession['sendCustomMessage']>;
+      try { pending = sendCustomMessage(message, opts); }
+      catch (error) {
+        if (customSteer) { const i = pendingCustomSteers.lastIndexOf(customSteer); if (i >= 0) pendingCustomSteers.splice(i, 1); }
+        throw error;
+      }
+      if (customSteer) steerArrived();
       return pending;
     });
     host = manageTools(session, config, run, diagnostic, options.codemodeExecute);
     updateStatus();
   }
   async function stop(): Promise<void> {
+    unsubscribeSession?.(); unsubscribeSession = undefined;
+    restoreClear?.(); restoreClear = undefined;
     restoreSend?.(); restoreSend = undefined;
     delivery?.close(); delivery = undefined;
     closePanel?.();
@@ -521,8 +559,8 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     host?.dispose(); host = undefined;
     live = false; runtime = undefined;
     try { currentCtx?.ui.setStatus('meantime', undefined); currentCtx?.ui.setWidget('bg-control', undefined); } catch {}
-    currentCtx = undefined; currentOwner = undefined;
-    calls.clear();
+    currentCtx = undefined; currentOwner = undefined; currentSession = undefined;
+    calls.clear(); pendingCustomSteers = [];
   }
   on('session_start', (_event, ctx) => start(ctx));
   on('session_shutdown', () => stop());
@@ -535,7 +573,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       await delivery?.atBoundary(event.messageType === 'user');
     }
   });
-  on('agent_settled', event => { calls.clear(); delivery?.settled(event.aborted); });
+  on('agent_settled', event => { calls.clear(); pendingCustomSteers = []; delivery?.settled(event.aborted); });
   on('turn_end', async event => {
     calls.clear();
     const staged = await delivery?.atBoundary();
@@ -564,13 +602,13 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     if (isRecord(task) && typeof task.id === 'string') runtime?.published(event.toolCallId, task.id);
   });
   on('input', event => {
-    if (config.detachOnSteer && event.streamingBehavior === 'steer') userDetach('steer');
+    if (config.detachOnSteer && event.streamingBehavior === 'steer') steerArrived();
     // No abort, no consume/resubmit, no lost images or changed queue semantics.
     return { action: 'continue' };
   });
   pi.registerShortcut('ctrl+shift+b', {
     description: 'Detach managed foreground calls without cancellation',
-    handler(ctx) { assertRuntime(ctx); const count = userDetach('shortcut'); controlFeedback(ctx, `Detached ${count} call(s) to background.`); },
+    handler(ctx) { assertRuntime(ctx); const count = manualDetach(); controlFeedback(ctx, `Detached ${count} call(s) to background.`); },
   });
   const meantimeCommand = { description: 'Background runtime: /meantime [detach|rescan|cancel <id>] (alias: /bg)', async handler(args: string, ctx: Context): Promise<void> {
     const [command, ...rest] = args.trim() ? args.trim().split(/\s+/) : [];
@@ -597,7 +635,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     } else if (rest.length) controlFeedback(ctx, 'Use /meantime [detach|rescan|cancel <id>]');
     else if (command === 'detach') {
       assertRuntime(ctx);
-      const count = userDetach('shortcut');
+      const count = manualDetach();
       controlFeedback(ctx, `Detached ${count} call(s) to background.`);
     }
     else if (command === 'rescan') { host?.refresh(); controlFeedback(ctx, 'Managed tool registry refreshed. Use /meantime.'); }

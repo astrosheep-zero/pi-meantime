@@ -65,6 +65,24 @@ export class FakePi implements PiHost, HostSession {
     this.refresh();
   }
   isStreaming = false;
+  steeringMessages: string[] = [];
+  getSteeringMessages(): readonly string[] { return this.steeringMessages; }
+  async steer(text: string): Promise<void> {
+    await this.emit('input', { type: 'input', text, source: 'rpc', streamingBehavior: 'steer' });
+    this.steeringMessages.push(text);
+    this.emitSession({ type: 'queue_update', steering: [...this.steeringMessages] });
+  }
+  consumeSteer(): string | undefined {
+    const next = this.steeringMessages.shift();
+    this.emitSession({ type: 'queue_update', steering: [...this.steeringMessages] });
+    return next;
+  }
+  clearQueue(): { steering: string[]; followUp: string[] } {
+    const steering = [...this.steeringMessages];
+    this.steeringMessages = [];
+    this.emitSession({ type: 'queue_update', steering: [] });
+    return { steering, followUp: [] };
+  }
   get agent() { return { toolExecution: this.sequentialNested ? 'sequential' as const : 'parallel' as const }; }
   readonly extensionRunner = { createToolContext: (id: string, signal?: AbortSignal): ToolContext => {
     let child = 0;
@@ -110,14 +128,17 @@ export class FakePi implements PiHost, HostSession {
     const fn = handler as Handler; const list = this.handlers.get(name) ?? []; list.push(fn); this.handlers.set(name, list);
     return () => { const index = list.indexOf(fn); if (index >= 0) list.splice(index, 1); };
   }
-  private listeners = new Set<(event: { type: string; toolCallId?: string; message?: { role: string; customType?: string; details?: unknown } }) => void>();
-  subscribe(listener: (event: { type: string; toolCallId?: string; message?: { role: string; customType?: string; details?: unknown } }) => void): () => void {
+  private listeners = new Set<(event: { type: string; toolCallId?: string; steering?: readonly string[]; message?: { role: string; customType?: string; content?: unknown; details?: unknown } }) => void>();
+  subscribe(listener: (event: { type: string; toolCallId?: string; steering?: readonly string[]; message?: { role: string; customType?: string; content?: unknown; details?: unknown } }) => void): () => void {
     this.listeners.add(listener); return () => { this.listeners.delete(listener); };
+  }
+  emitSession(event: { type: string; toolCallId?: string; steering?: readonly string[]; message?: { role: string; customType?: string; content?: unknown; details?: unknown } }): void {
+    for (const listener of this.listeners) listener(event);
   }
   async emit<K extends keyof EventMap>(name: K, event: EventMap[K], ctx = this.ctx): Promise<unknown[]> {
     const output: unknown[] = [];
     for (const handler of [...(this.handlers.get(name) ?? [])]) output.push(await handler(event, ctx));
-    for (const listener of this.listeners) listener(event);
+    this.emitSession(event);
     return output;
   }
   registerShortcut(name: string, options: { handler: (ctx: Context) => void | Promise<void> }): void { this.shortcuts.set(name, options.handler); }
