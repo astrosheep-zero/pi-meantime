@@ -10,7 +10,7 @@ const client = new FixtureMcpClient();
 const pi = new FakePi('demo');
 for (const tool of await client.connect()) pi.registerTool(basicTool(`mcp__fixture__${tool.name}`,
   (_id, args, signal) => client.call(tool.name, args, signal), { parameters: tool.inputSchema }));
-const instance = install(pi, { config: validateConfig({ autoDetachMs: 0, notifyDebounceMs: 5 }), connect: () => pi });
+const instance = install(pi, { config: validateConfig({ autoDetachMs: 0, explicitDetachMs: 0, notifyDebounceMs: 5 }), connect: () => pi });
 try {
   await pi.emit('session_start', { type: 'session_start' });
   console.log('HOST: deterministic Pi contract double; TRANSPORT: real MCP JSON-RPC over stdio');
