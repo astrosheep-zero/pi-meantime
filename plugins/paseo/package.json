@@ -13,6 +13,7 @@
     "node": ">=22.18"
   },
   "dependencies": {
+    "@astrosheep/paseo-ui": "^0.2.0",
     "@lezer/highlight": "^1.2.3",
     "@lezer/javascript": "^1.5.4",
     "js-beautify": "2.0.3"

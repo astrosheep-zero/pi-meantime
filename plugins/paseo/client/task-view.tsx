@@ -1,5 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/react-native";
+import { hairlineWidth, hitSlop } from "@astrosheep/paseo-ui/theme";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
 import type { TaskSummary } from "../shared/tasks.js";
@@ -31,10 +32,12 @@ export function Pip({ tone, colors }: { tone: Tone; colors: Colors }) {
  * task's elapsed time in its tone, frozen once it settles; no clock, no lit ticks.
  */
 export function TimeRule({ lit, tone, colors, style }: { lit: number; tone: Tone; colors: Colors; style?: object }) {
-  // Settled rules light in secondary ink: frameColor sat too close to the unlit divider.
-  const on = tone === "ok" || tone === "neutral" ? secondaryColor(colors) : toneColor(tone, colors), off = dividerColor(colors);
-  // A fixed gauge (8px pitch) instead of stretching across wide cards.
-  return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end", height: 4, width: (RULE_TICKS - 1) * 8 + 1, maxWidth: "100%", ...style }}>
+  const dark = isDarkSurface(colors);
+  const on = tone === "ok" || tone === "neutral" ? secondaryColor(colors) : toneColor(tone, colors);
+  const off = dark ? "rgba(220,235,255,0.16)" : "rgba(70,94,126,0.19)";
+  const rail = dark ? "rgba(220,235,255,0.11)" : "rgba(70,94,126,0.14)";
+  // A fixed gauge (8px pitch) with a quiet continuous baseline rail so short elapsed ticks read as a real scale.
+  return <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-end", height: 5, width: (RULE_TICKS - 1) * 8 + 1, maxWidth: "100%", borderBottomWidth: hairlineWidth, borderBottomColor: rail, ...style }}>
     {Array.from({ length: RULE_TICKS }, (_, i) => <View key={i} style={{ width: 1, height: i % 8 === 0 ? 4 : 2.5, backgroundColor: i < lit ? on : off }} />)}
   </View>;
 }
@@ -185,7 +188,7 @@ export function TaskLine({ task, theme, layout, defaultOpen = false, grouped = f
   const footerParts = [task.id, task.createdAt !== undefined && task.endedAt !== undefined ? `${clock(task.createdAt)} → ${clock(task.endedAt)}` : task.createdAt !== undefined ? `started ${clock(task.createdAt)}` : undefined, ran !== undefined ? `ran ${formatSeconds(ran)}` : undefined, task.outputPath, task.recovered ? "recovered" : undefined, task.isError && task.state !== "failed" ? "error reported" : undefined].filter(Boolean);
   return <View>
     {/* Only the header bar toggles — the open drawer keeps text selection and its own scroll free. */}
-    <Pressable onPress={() => setOpen(prev => !prev)} accessibilityRole="button" accessibilityLabel={taskStateLabel(task)}>
+    <Pressable onPress={() => setOpen(prev => !prev)} hitSlop={hitSlop} accessibilityRole="button" accessibilityLabel={taskStateLabel(task)}>
       <View style={{ flexDirection: "row", alignItems: "center", paddingVertical: grouped ? 6.5 : 0, gap: 8 }}>
         <Pip tone={tone} colors={colors} />
         <View style={{ flex: 1, minWidth: 0 }}><TaskCommand task={task} theme={theme} layout={layout} /></View>

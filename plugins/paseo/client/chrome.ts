@@ -1,7 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import {
+  bgImageStyle,
+  hairlineWidth,
+  type BackgroundLayer,
+  type PluginPlatform,
+} from "@astrosheep/paseo-ui/theme";
 import type { ViewStyle } from "react-native";
 import type { TaskSummary } from "../shared/tasks.js";
-import { isDarkSurface, rgb, secondaryColor } from "./rows.js";
+import { isDarkSurface, secondaryColor } from "./rows.js";
 import { GRAIN_DARK, GRAIN_LIGHT } from "./grain.js";
 
 type Colors = PluginTheme["colors"];
@@ -54,30 +60,41 @@ export function ruleLit(seconds: number | undefined, ticks = RULE_TICKS): number
  * Fabric only listens to `experimental_backgroundImage` and silently drops the
  * web spelling, so the stack is emitted per platform.
  */
-export function glassChrome(colors: Colors, platform: "ios" | "android" | "web", tone?: Tone): ViewStyle {
+export function glassChrome(colors: Colors, platform: PluginPlatform, tone?: Tone): ViewStyle {
   const dark = isDarkSurface(colors);
-  const base = dark ? "#1f2227" : "#eff3f8";
-  const images: string[] = [];
-  images.push(dark
-    ? "linear-gradient(180deg, rgba(225,238,255,0.022), rgba(225,238,255,0) 60%)"
-    : "linear-gradient(180deg, rgba(255,255,255,0.4), rgba(255,255,255,0) 60%)");
+  // Distinct cool ice-blue quartz on light themes so Meantime never collides with Square's neutral stone.
+  const base = dark ? "#1f2227" : "#edf3fb";
+  const layers: BackgroundLayer[] = [
+    {
+      image: dark
+        ? "linear-gradient(180deg, rgba(225,238,255,0.022), rgba(225,238,255,0) 60%)"
+        : "linear-gradient(180deg, rgba(255,255,255,0.44), rgba(255,255,255,0) 60%)",
+    },
+  ];
   if (tone !== undefined && tone !== "neutral") {
     const tint = toneRgb(tone, colors);
     const alpha = tone === "ok" ? (dark ? 0.03 : 0.02) : (dark ? 0.07 : 0.045);
-    images.push(`radial-gradient(120px 48px at 16px 18px, rgba(${tint},${alpha}), rgba(${tint},0) 74%)`);
+    layers.push({
+      image: `radial-gradient(120px 48px at 16px 18px, rgba(${tint},${alpha}), rgba(${tint},0) 74%)`,
+    });
   }
   // Same restraint as Square's slip: the grain shows through a flat veil of the base.
-  const veil = dark ? "rgba(31,34,39,0.72)" : "rgba(239,243,248,0.72)";
-  if (platform === "web") images.push(`linear-gradient(${veil}, ${veil})`, `url(${dark ? GRAIN_DARK : GRAIN_LIGHT})`);
+  const veil = dark ? "rgba(31,34,39,0.72)" : "rgba(237,243,251,0.72)";
+  if (platform === "web") {
+    layers.push(
+      { image: `linear-gradient(${veil}, ${veil})` },
+      { image: `url(${dark ? GRAIN_DARK : GRAIN_LIGHT})`, size: "64px 64px" },
+    );
+  }
   return {
     borderRadius: 6.5,
-    borderWidth: 0.5,
-    borderColor: dark ? "#33383f" : "#d6dde7",
+    borderWidth: hairlineWidth,
+    borderColor: dark ? "#33383f" : "#cdd9ea",
     backgroundColor: base,
-    boxShadow: dark ? "inset 0 0.5px 0 rgba(225,238,255,0.06), inset 0 -0.5px 0 rgba(0,0,0,0.14)" : "inset 0 0.5px 0 rgba(255,255,255,0.8), inset 0 -0.5px 0 rgba(70,94,126,0.04)",
-    ...(platform === "web"
-      ? { backgroundImage: images.join(", "), backgroundSize: images.map(image => image.startsWith("url(") ? "64px 64px" : "100% 100%").join(", ") }
-      : { experimental_backgroundImage: images.join(", ") }),
+    boxShadow: dark
+      ? "inset 0 0.5px 0 rgba(225,238,255,0.06), inset 0 -0.5px 0 rgba(0,0,0,0.14)"
+      : "inset 0 0.5px 0 rgba(255,255,255,0.85), inset 0 -0.5px 0 rgba(70,94,126,0.05)",
+    ...bgImageStyle(platform, layers),
     paddingHorizontal: 12,
     paddingVertical: 7,
   } as ViewStyle;

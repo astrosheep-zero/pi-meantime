@@ -1,47 +1,15 @@
 import type { TextStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
+import {
+  fontWeights,
+  isDarkTheme,
+  mixColor,
+  readableColor,
+} from "@astrosheep/paseo-ui/theme";
 import type { TaskSummary } from "../shared/tasks.js";
 import { elapsedSeconds } from "../shared/tasks.js";
 
-type RGB = [number, number, number];
-export function rgb(color: string | undefined): RGB | undefined {
-  if (!color) return undefined;
-  const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color)?.[1];
-  if (hex) {
-    const full = hex.length === 3 ? [...hex].map(c => c + c).join("") : hex;
-    return [0, 2, 4].map(i => parseInt(full.slice(i, i + 2), 16)) as RGB;
-  }
-  const match = /^rgba?\(\s*([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)/.exec(color);
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
-}
-
-/** Precompute opaque colors: never fade the whole panel (including its text). */
-export function mixColor(color: string, toward: string, amount: number): string {
-  const a = rgb(color), b = rgb(toward);
-  if (!a || !b) return color;
-  return `#${a.map((value, i) => Math.round(value + (b[i]! - value) * amount).toString(16).padStart(2, "0")).join("")}`;
-}
-
-function luminance(color: RGB): number {
-  const linear = color.map(value => {
-    const s = value / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
-}
-
-/** Preserve the theme hue, darkening/lightening only when host tokens are too pale. */
-export function readableColor(color: string, colors: PluginTheme["colors"], target = 4.5): string {
-  const surface = rgb(colors.surface0);
-  if (!surface || !rgb(color)) return color;
-  const background = luminance(surface);
-  for (let step = 0; step <= 20; step++) {
-    const candidate = mixColor(color, colors.foreground, step / 20);
-    const value = luminance(rgb(candidate)!);
-    if ((Math.max(value, background) + 0.05) / (Math.min(value, background) + 0.05) >= target) return candidate;
-  }
-  return colors.foreground;
-}
+export { readableColor };
 
 export function secondaryColor(colors: PluginTheme["colors"]): string {
   return readableColor(mixColor(colors.foregroundMuted, colors.foreground, 0.15), colors);
@@ -49,8 +17,7 @@ export function secondaryColor(colors: PluginTheme["colors"]): string {
 
 /** Glow only reads on dark surfaces; on light ones the lamp is just ink. */
 export function isDarkSurface(colors: PluginTheme["colors"]): boolean {
-  const surface = rgb(colors.surface0);
-  return surface ? luminance(surface) < 0.2 : false;
+  return isDarkTheme({ colors });
 }
 
 export function frameColor(colors: PluginTheme["colors"]): string {
@@ -98,7 +65,7 @@ export function stateText(state: string): string {
   }
 }
 
-export const headStyle: TextStyle = { fontWeight: "600" };
+export const headStyle: TextStyle = { fontWeight: fontWeights.semibold };
 
 /** Snapshot only. A creation time without an end is not an elapsed duration. */
 export function formatElapsed(task: TaskSummary): string | undefined {
