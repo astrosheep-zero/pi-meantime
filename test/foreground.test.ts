@@ -24,7 +24,7 @@ test('foreground bash executes the saved native definition and finalizes native 
     await pi.emit('session_start', { type: 'session_start' });
     const bash = pi.definitions.get('bash')!;
     assert.deepEqual(bash.constrainedSampling, base.constrainedSampling);
-    assert.deepEqual((bash.outputSchema as { anyOf: unknown[] }).anyOf[0], base.outputSchema);
+    assert.deepEqual(bash.outputSchema, base.outputSchema);
     for (const command of ['printf hello', 'seq 1 3000', 'printf auto']) {
       const output = await pi.call('bash', { command, ...(command === 'printf auto' ? {} : { __meantime__: 'foreground' }) });
       assert.equal(output.isError, false);

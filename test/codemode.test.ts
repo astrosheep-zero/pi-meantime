@@ -67,3 +67,22 @@ test('CodeMode adoption respects disabled, excluded and externally replaced tool
     }
   });
 });
+
+test('captureCodemodeExecute captures execute without forwarding event subscriptions', () => {
+  const registeredEvents: string[] = [];
+  const fakePi = {
+    appendEntry() {},
+    on(event: string) { registeredEvents.push(event); return () => {}; },
+    registerTool() {},
+  } as unknown as sdk.ExtensionAPI;
+  const fakeFactory: typeof sdk.createCodemodeExtension = () => pi => {
+    pi.on('before_agent_start', () => undefined);
+    pi.registerTool({
+      name: 'codemode', label: 'codemode', description: '', parameters: {} as never,
+      async execute() { return { content: [], details: undefined }; },
+    });
+  };
+  const execute = captureCodemodeExecute(fakePi, fakeFactory);
+  assert.equal(typeof execute, 'function');
+  assert.deepEqual(registeredEvents, []);
+});

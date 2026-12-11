@@ -42,10 +42,9 @@ export interface ManagedCall {
   scope?: Promise<ScopeResult | undefined>; finalize?(outcome: Outcome): Outcome;
   execute(signal: AbortSignal, update: Update): Promise<Outcome>;
 }
-const FIELDS = ['parameters', 'prepareArguments', 'execute', 'outputSchema'] as const;
+const FIELDS = ['parameters', 'prepareArguments', 'execute'] as const;
 type Field = typeof FIELDS[number];
 type Patch = Map<Field, { saved?: PropertyDescriptor; value: unknown }>;
-const HANDLE_SCHEMA = { type: 'object', properties: { task: { type: 'object' }, result_available: { const: false } }, required: ['task', 'result_available'] };
 // Pi 1.3 after reads only id/name, args and result, not this valid carrier stub.
 const CARRIER: AssistantMessage = { role: 'assistant', content: [], api: 'openai-completions', provider: 'meantime', model: 'carrier',
   stopReason: 'stop', timestamp: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
@@ -119,7 +118,6 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
         const split = isRecord(raw) ? splitControl(raw) : undefined;
         return prepare ? prepare.call(definition, split ? split.args : raw) : split ? split.args : raw;
       },
-      outputSchema: definition.outputSchema ? { anyOf: [definition.outputSchema, HANDLE_SCHEMA] } : {},
       async execute(id: string, args: Record<string, unknown>, signal: AbortSignal | undefined, update: Update | undefined, ctx: ToolContext): Promise<Result> {
         assertActive();
         if (closing) throw new Error('Managed tool session is closing');

@@ -34,7 +34,7 @@ adapter 在 `_beforeToolCall` 进入原生权限链前，用 `context.args` 弱�
 
 只有成功 admission 的调用跳过外层冗余 `_afterToolCall`；后台句柄不进入原工具结果钩子。被拒绝、无效或 admission 失败的调用仍走正常外层完成路径。runtime **只接收完成全部原生结果处理的 Outcome**，原样保留 `Outcome.result`，另存权威 `Outcome.isError`，不把错误位写回保留结果。仅在前台外部返回时由 `foregroundOrHandle` 将权威错误位投影到返回对象，不带 task envelope；detach 后返回句柄，wait 回执与任务状态使用独立错误位。不补造晚到 tool-result transcript entry。partial updates 仍走原生更新路径，不能声称已经过最终结果钩子脱敏；finish 删除暂存 progress，结束任务的终端预览和通知尾部只使用最终结果，不沿用 pre-hook partial。
 
-outputSchema 在原生 Schema 存在时扩为“原生输出或后台句柄”；原定义无 outputSchema 时用 `{}`，让 Codemode 也能读取结构化句柄。实际结果保持原生 content、details、structuredContent 和错误语义。
+原生工具的 `outputSchema` 保持不变，不向模型类型声明注入后台句柄变体；实际结果保持原生 content、details、structuredContent 和错误语义。
 
 ## 生命周期、信号与动态注册
 

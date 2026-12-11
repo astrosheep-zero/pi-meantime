@@ -43,7 +43,7 @@
 
 ## 兼容性边界
 
-- 顺序执行、hidden / model-only exposure、不支持的输入 Schema 和保留字段冲突不改变原语义。没有 outputSchema 的原工具用 `{}` 描述原生输出或句柄，以保留 Codemode 结构化句柄。
+- 顺序执行、hidden / model-only exposure、不支持的输入 Schema 和保留字段冲突不改变原语义。托管不改写原工具的 `outputSchema`（脚本中显式对无 `outputSchema` 工具传 `__meantime__: "background"` 时收到含任务 ID 的文本回执）。
 - 晚到嵌套记录及 usage 不保证补齐已完成父消息或全局统计；不生成额外晚到 transcript 结果。
 - 原工具 timeout、MCP cancellation / elicitation 仍受宿主和远端约束；后台化不是 MCP Tasks 服务。
 - 树导航取消/失败缺少宿主结束事件，通知只能等待后续可用事件重试。真实终端、远端交互和协作取消的验证边界见 [VALIDATION.md](VALIDATION.md)。

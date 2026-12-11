@@ -10,6 +10,7 @@ export function captureCodemodeExecute(pi: ExtensionAPI, factory: typeof createC
   let execute!: Tool['execute'];
   factory()({ ...pi,
     appendEntry(type, data) { storeOwner.getStore()?.(); pi.appendEntry(type, data); },
+    on() { return () => {}; },
     registerTool(native) { execute = native.execute; },
   });
   return execute;

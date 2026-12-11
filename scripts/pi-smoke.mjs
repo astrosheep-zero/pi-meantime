@@ -260,13 +260,14 @@ async function batchCodemodeParity(sdk, root) {
         sessionManager: manager }));
       await session.bindExtensions({ mode: 'rpc' });
       if (managed) {
-        assert.deepEqual(session.getToolDefinition('fixture_text').outputSchema, {}, 'unknown output permits structured handles without changing native text fallback');
-        assert.equal(session.getToolDefinition('fixture_data').outputSchema.anyOf.length, 2, 'declared output accepts native data or handle');
+        assert.equal(session.getToolDefinition('fixture_text').outputSchema, undefined, 'unstructured output stays unset');
+        assert.deepEqual(session.getToolDefinition('fixture_data').outputSchema, { type: 'object', properties: { value: { type: 'string' } } }, 'declared output stays native');
       }
       const code = managed ? `
         const foreground = await Promise.all([tools.fixture_data({__meantime__: 'foreground'}), tools.fixture_text({__meantime__: 'foreground'})]);
         const handles = await Promise.all([tools.fixture_data({__meantime__: 'background'}), tools.fixture_text({__meantime__: 'background'})]);
-        if (handles.some(h => typeof h !== 'object' || h.result_available !== false || !h.task.id)) throw new Error('structured handles required, including text-only native tools');
+        if (typeof handles[0] !== 'object' || handles[0].result_available !== false || !handles[0].task.id) throw new Error('structured tool returns structured handle');
+        if (typeof handles[1] !== 'string' || !/Meantime mt_\\S+/.test(handles[1])) throw new Error('text-only tool returns text handle');
         if ('meantime' in tools || ALL_TOOLS.some(t => t.name === 'meantime')) throw new Error('model-only meantime must not be callable or listed inside scripts');
         return {foreground, handles};`
         : 'return [await tools.fixture_data({}), await tools.fixture_text({})];';
@@ -277,8 +278,8 @@ async function batchCodemodeParity(sdk, root) {
       if (!managed) observed.push(output);
       else {
         const { foreground, handles } = output;
-        assert.ok(handles.every(h => typeof h === 'object' && h.result_available === false && h.task.id));
-        const ids = handles.map(h => h.task.id);
+        const ids = [handles[0].task.id, handles[1].match(/Meantime (mt_\S+)/)?.[1]];
+        assert.ok(ids.every(Boolean), JSON.stringify(handles));
         const singles = [];
         for (const [index, id] of ids.entries()) {
           const waited = await invoke(session, 'meantime', `batch-${index}-single`, { action: 'wait', ids: [id] });

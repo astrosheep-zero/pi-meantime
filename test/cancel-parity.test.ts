@@ -202,9 +202,10 @@ test('real SDK: a script-created task is cancelled directly without a completion
     const script = await codemode.execute('cancel-script', { code }, new AbortController().signal);
     assert.notEqual(script.isError, true, JSON.stringify(script));
     const output = script.content.filter(b => b.type === 'text').map(b => b.text).join('');
-    const handle = JSON.parse(output.slice(output.indexOf('Output:\n') + 'Output:\n'.length));
+    const id = output.match(/Meantime (mt_\S+)/)?.[1];
+    assert.ok(id, output);
     const control = session.agent.state.tools.find(tool => tool.name === 'meantime')!;
-    const result = await control.execute('cancel-control', { action: 'cancel', ids: [handle.task.id] }, new AbortController().signal);
+    const result = await control.execute('cancel-control', { action: 'cancel', ids: [id] }, new AbortController().signal);
     assert.notEqual(result.isError, true, JSON.stringify(result));
     assert.deepEqual((result.structuredContent as { result: unknown }).result, { marker: 'CODEMODE_CANCELLED_NATIVE' });
     assert.match(JSON.stringify(result.content), /completed/);
