@@ -19,7 +19,7 @@ test('collapsed task inventory previews newest active work and reports every hid
   const expanded = result({ tasks, total: 12, remainingCount: 7 }, 'list', true);
   for (const task of tasks) assert.ok(expanded.includes(task.command));
   assert.match(expanded, /\+7 more/);
-  assert.match(result({ tasks: [{ ...done, command: 'older', endedAt: 10 }, { ...done, command: 'recent', endedAt: 20 }] }), /◉ recent/);
+  assert.match(result({ tasks: [{ ...done, command: 'older', endedAt: 10 }, { ...done, command: 'recent', endedAt: 20 }] }), /✓ recent/);
 });
 test('wait-all renders the supplied current pending count with task rows', () => {
   const text = result({ waitAll: true, pendingCount: 3, tasks: [running] }, 'wait');
@@ -28,7 +28,7 @@ test('wait-all renders the supplied current pending count with task rows', () =>
 });
 
 test('state glyphs distinguish outcomes and active states', () => {
-  assert.deepEqual(['running', 'waiting', 'cancel_requested', 'completed', 'failed', 'cancelled', 'outcome_unknown'].map(state => stateGlyph(plain, state)), ['●', '●', '●', '◉', '✕', '⊘', '?']);
+  assert.deepEqual(['running', 'waiting', 'cancel_requested', 'completed', 'failed', 'cancelled', 'outcome_unknown'].map(state => stateGlyph(plain, state)), ['●', '●', '●', '✓', '✕', '⊘', '?']);
 });
 test('durations use seconds, minutes and hours without inventing recovered runtime', () => {
   assert.deepEqual([42, 72, 3720].map(formatDuration), ['42s', '1m12s', '1h02m']);
@@ -36,7 +36,7 @@ test('durations use seconds, minutes and hours without inventing recovered runti
 });
 test('completion and list cards retain task identity and output in expanded details', () => {
   const collapsedCard = render(renderCompletion({ details: { tasks: [done] } }, { expanded: false }, plain));
-  assert.match(collapsedCard, /◉ npm test  1m12s\n  ┿/);
+  assert.match(collapsedCard, /✓ npm test  1m12s\n  ┿/);
   assert.ok(!collapsedCard.includes('✔ all passed'), 'collapsed rows stay two lines; output stays behind expand');
   const expanded = render(renderCompletion({ details: { tasks: [done] } }, { expanded: true }, plain));
   for (const text of [done.id, done.command!, done.outputPath!, done.output!]) assert.ok(expanded.includes(text));
@@ -57,8 +57,8 @@ test('installed handle renderer uses the configured timeout and distinct detach 
 test('pending siblings render alongside settled rows under the wait status', () => {
   const text = result({ tasks: [done], pending: [running], waitOutcome: 'timeout', waitedMs: 72000, timeoutMs: 72000, waitStartedAt: 1000 }, 'wait');
   for (const fragment of ['● npm watch', 'still running']) assert.ok(text.includes(fragment), fragment);
-  assert.match(text, /^◉ npm test {2}\S+$/m, 'batch rows keep their own duration');
-  assert.match(text, /^still running\n {2}[┿━┼─]+\n◉/, 'the batch has one rule, under its title');
+  assert.match(text, /^✓ npm test {2}\S+$/m, 'batch rows keep their own duration');
+  assert.match(text, /^still running\n {2}[┿━┼─]+\n✓/, 'the batch has one rule, under its title');
   assert.equal(text.match(/^ {2}[┿━┼─]+$/gm)?.length, 1, 'rows carry no rules of their own');
   assert.match(result({ tasks: [done], waitOutcome: 'timeout', waitedMs: 72000 }, 'wait', true), /✔ all passed/);
   const stopped = result({ tasks: [running], waitOutcome: 'interrupted', waitedMs: 2000 }, 'wait');
@@ -128,7 +128,7 @@ test('list headings count by glyph and omit zero groups', () => {
     { ...running, id: 'mt_00000005' }, { ...running, id: 'mt_00000006' },
   ];
   const text = result({ tasks }, 'list');
-  assert.match(text, /meantime list ◉ 3 · ✕ 1 · ● 2/);
+  assert.match(text, /meantime list ● 2 · ✕ 1 · ✓ 3/);
   assert.ok(!text.includes('⊘'));
 });
 test('text-only errors and terminal sanitization remain readable', () => {

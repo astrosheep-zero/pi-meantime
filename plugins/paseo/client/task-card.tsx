@@ -1,6 +1,6 @@
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { MeantimeCardData } from "../shared/tasks.js";
 import { isActiveTask, previewTasks, sortTasks, waitWindowOf } from "../shared/tasks.js";
@@ -10,11 +10,15 @@ import { typography } from "./typography.js";
 import { LONE_RULE, ListTitle, Pip, RightRule, StatusRule, TaskLine, TaskTable, WaitHeader } from "./task-view.js";
 export { ListTitle };
 import { ROW_INSET } from "./chrome.js";
+import { observeAgentTasks } from "./pill-store.js";
 
 type Layout = PluginTimelineItemProps["layout"];
-export function MeantimeTaskCard({ item, theme, layout }: PluginTimelineItemProps<MeantimeCardData>) {
+export function MeantimeTaskCard({ agentId, item, theme, layout }: PluginTimelineItemProps<MeantimeCardData>) {
   const colors = theme.colors, data = item.data;
   const type = typography(theme, layout.platform);
+  useEffect(() => {
+    if (data.tasks.length > 0) observeAgentTasks(agentId, data.tasks);
+  }, [agentId, data.tasks]);
   if (data.pending) return <TintedCard colors={colors} tone="run" layout={layout}>
     {/* Nothing observed yet: the lone card's shape — lamp row, empty rule under it — so the result lands without a jump. */}
     <View style={{ flexDirection: "row", alignItems: "center", height: 18 }}><Pip tone="run" colors={colors} /></View>

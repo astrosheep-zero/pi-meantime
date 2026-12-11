@@ -1,13 +1,13 @@
 import { keyHint } from '@earendil-works/pi-coding-agent';
 import { Text, getCapabilities, getImageDimensions, imageFallback, stripTerminalSequences,
-  matchesKey, SelectList, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+  matchesKey } from '@earendil-works/pi-tui';
 import type { Config } from './config.ts';
 import type { Context, EventHandler, EventMap, Json, PiHost, Result, Tool } from './protocol.ts';
 import { override } from './codemode.ts';
 import { captureSession, manageTools } from './host.ts';
 import type { HostSession, ManagedCall } from './host.ts';
 import { CONTROL, isRecord, projectResult } from './schema.ts';
-import { panelDetails, detachReasonSuffix, renderCompletion, renderMeantimeCall, renderTaskResult, taskLine } from './render.ts';
+import { detachReasonSuffix, renderCompletion, renderMeantimeCall, renderTaskPanel, renderTaskResult } from './render.ts';
 import { TaskRuntime } from './runtime.ts';
 import { CompletionDelivery } from './notifications.ts';
 import type { Snapshot, View, TaskRecord, IndexChange } from './runtime.ts';
@@ -177,29 +177,40 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     const r = assertRuntime(ctx);
     closePanel?.();
     await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+      const PAGE_SIZE = 10;
       let selected: string | undefined, expanded: string | undefined;
+      let scrollTop = 0;
       let tasks: Snapshot[] = [];
-      let list: SelectList;
-      let error = '', closed = false;
+      let feedback: { text: string; isError?: boolean } | undefined;
+      let closed = false;
       const close = () => { if (closed) return; closed = true; dispose(); done(); };
+      const syncSelection = () => {
+        if (!tasks.length) { selected = undefined; expanded = undefined; scrollTop = 0; return; }
+        let index = selected ? tasks.findIndex(task => task.id === selected) : 0;
+        if (index < 0) index = 0;
+        selected = tasks[index]!.id;
+        if (expanded && !tasks.some(task => task.id === expanded)) expanded = undefined;
+        if (index < scrollTop) scrollTop = index;
+        else if (index >= scrollTop + PAGE_SIZE) scrollTop = index - PAGE_SIZE + 1;
+        scrollTop = Math.max(0, Math.min(scrollTop, Math.max(0, tasks.length - PAGE_SIZE)));
+      };
       const refresh = () => {
         tasks = r.list();
-        list = new SelectList(tasks.map(task => ({ value: task.id, label: task.id })), 10, {
-          selectedPrefix: text => theme.fg('accent', text), selectedText: text => theme.fg('accent', text),
-          description: text => theme.fg('muted', text), scrollInfo: text => theme.fg('dim', text), noMatch: text => theme.fg('muted', text),
-        }, {
-          truncatePrimary({ item, maxWidth }) {
-            return taskLine(tasks.find(task => task.id === item.value)!, theme, maxWidth);
-          },
-        });
-        list.setSelectedIndex(Math.max(0, tasks.findIndex(task => task.id === selected)));
-        selected = list.getSelectedItem()?.value;
-        list.onSelectionChange = item => { selected = item.value; error = ''; };
-        list.onSelect = item => { expanded = expanded === item.value ? undefined : item.value; };
-        list.onCancel = close;
+        syncSelection();
         tui.requestRender();
       };
-      const timer = setInterval(refresh, 1000);
+      const move = (delta: number) => {
+        if (!tasks.length) return;
+        const current = Math.max(0, tasks.findIndex(task => task.id === selected));
+        const next = Math.max(0, Math.min(tasks.length - 1, current + delta));
+        selected = tasks[next]!.id;
+        feedback = undefined;
+        syncSelection();
+        tui.requestRender();
+      };
+      const timer = setInterval(() => {
+        if (tasks.some(task => task.localRunning || ['running', 'waiting', 'queued', 'started', 'cancel_requested'].includes(task.state))) refresh();
+      }, 1000);
       const dispose = () => {
         clearInterval(timer);
         if (refreshPanel === refresh) { refreshPanel = undefined; closePanel = undefined; }
@@ -208,26 +219,50 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       refresh();
       return {
         render(width) {
-          const task = tasks.find(task => task.id === expanded);
-          const details = task ? panelDetails(task, theme, width - 4,
-            r.tasks.get(task.id)?.outputTail ?? task.progress ?? '') : [];
-          return [theme.bold('meantime'),
-            ...(tasks.length ? list.render(width) : [theme.fg('muted', '  no tasks')]),
-            ...details.flatMap(line => wrapTextWithAnsi(line, width)),
-            ...(error ? wrapTextWithAnsi(theme.fg('error', error), width) : []),
-            ...wrapTextWithAnsi(theme.fg('dim', '↑/↓ select · Enter expand · c cancel · Esc/q close'), width),
-          ].flatMap(line => wrapTextWithAnsi(line, width));
+          return renderTaskPanel({
+            tasks, selectedId: selected, expandedId: expanded, scrollTop, pageSize: PAGE_SIZE,
+            outputOf: task => r.tasks.get(task.id)?.outputTail ?? task.progress ?? '',
+            feedback,
+          }, theme, width);
         },
-        invalidate() { list.invalidate(); },
+        invalidate() {},
         handleInput(data) {
           if (matchesKey(data, 'q') || matchesKey(data, 'escape')) { close(); return; }
+          if (matchesKey(data, 'up') || matchesKey(data, 'k')) { move(-1); return; }
+          if (matchesKey(data, 'down') || matchesKey(data, 'j')) { move(1); return; }
+          if (matchesKey(data, 'enter') || matchesKey(data, 'return')) {
+            if (selected) {
+              expanded = expanded === selected ? undefined : selected;
+              feedback = undefined;
+              tui.requestRender();
+            }
+            return;
+          }
           if (matchesKey(data, 'c')) {
             if (selected) {
-              try { r.cancel(selected); error = ''; }
-              catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
+              try {
+                const task = r.cancel(selected);
+                feedback = { text: task.localRunning && task.cancelRequestedAt
+                  ? `Cancellation requested for ${task.id}.`
+                  : `Task ${task.id}: ${task.state}.` };
+              } catch (cause) {
+                feedback = { text: cause instanceof Error ? cause.message : String(cause), isError: true };
+              }
               refresh();
             }
-          } else { list.handleInput(data); tui.requestRender(); }
+            return;
+          }
+          if (matchesKey(data, 'd')) {
+            const count = manualDetach();
+            feedback = { text: `Detached ${count} call(s) to background.` };
+            refresh();
+            return;
+          }
+          if (matchesKey(data, 'r')) {
+            host?.refresh();
+            feedback = { text: 'Managed tool registry refreshed.' };
+            refresh();
+          }
         },
         dispose,
       };

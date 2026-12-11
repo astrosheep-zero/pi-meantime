@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { MeantimeBoard } from "./client/board.js";
 import { CodemodeCard } from "./client/codemode-card.js";
+import { contributeComposerPills } from "./client/pill.js";
 import { MeantimeTaskCard } from "./client/task-card.js";
 import { codemodeCardSchema, recognizeCodemodeCall } from "./shared/codemode.js";
 import { cardDataSchema, recognizeTimelineToolCall } from "./shared/tasks.js";
@@ -60,6 +61,7 @@ export default function contribute(client: PluginClientContext) {
         openPanel("meantime-board");
       },
     }),
+    contributeComposerPills(client),
   ];
   return () => { for (const remove of removals) remove(); };
 }

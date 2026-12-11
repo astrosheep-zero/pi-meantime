@@ -363,10 +363,10 @@ test('wait previews show native single and batch bodies, while handle cards reta
       const preview = make(resolve('meantime', () => undefined)!);
       preview.updateResult({ ...outcome.result, isError: outcome.isError });
       const collapsed = stripTerminalSequences(preview.render(200).map(line => line.trimEnd()).join('\n'));
-      if (args.ids.length === 1) assert.match(collapsed, /◉ mcp__preview *$/m, 'a single settled wait row keeps only its result');
+      if (args.ids.length === 1) assert.match(collapsed, /✓ mcp__preview *$/m, 'a single settled wait row keeps only its result');
       else {
-        assert.match(collapsed, /^ *0s *\n( *[┿━┼─]+ *\n)? *◉/m, 'a batch wait carries at most one rule, under its title');
-        assert.equal(collapsed.match(/◉ mcp__preview {2}0s *$/gm)?.length, 2, 'batch rows show their own durations without rules');
+        assert.match(collapsed, /^ *0s *\n( *[┿━┼─]+ *\n)? *✓/m, 'a batch wait carries at most one rule, under its title');
+        assert.equal(collapsed.match(/✓ mcp__preview {2}0s *$/gm)?.length, 2, 'batch rows show their own durations without rules');
       }
       assert.doesNotMatch(collapsed, /waited/, 'a returned wait does not say waited');
       assert.doesNotMatch(collapsed, /Meantime mt_/, 'the machine receipt line is not duplicated under the header');
@@ -401,7 +401,7 @@ test('wait keeps every JSON-valid native details value behind one control envelo
       assert.equal(Object.hasOwn(details, 'usage'), false);
       const card = renderTaskResult(wait.result, { expanded: false }, theme, { args: { action: 'wait' } }, false)
         .render(200).map(line => line.trimEnd()).join('\n');
-      assert.match(card, new RegExp(`◉ mcp__t__shape shape: ${shape}$`, 'm'), `${shape}: the renderer reads admitted args and control details`);
+      assert.match(card, new RegExp(`✓ mcp__t__shape shape: ${shape}$`, 'm'), `${shape}: the renderer reads admitted args and control details`);
       assert.doesNotMatch(card, /job-7|NATIVE_DETAIL|kept/, `${shape}: native details are not control metadata`);
     }
   } finally { for (const gate of gates.values()) gate.resolve(ok().result); await h.close(); }

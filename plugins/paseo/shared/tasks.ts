@@ -379,18 +379,10 @@ export function sortTasks(tasks: TaskSummary[]): TaskSummary[] {
     Number(isActiveTask(b)) - Number(isActiveTask(a)) || (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
-/**
- * Fold one timeline item into the task map (latest mention wins). Returns
- * true when the map changed. Entries arrive in seq order, so a plain
- * handle later overwritten by a wait/list snapshot converges correctly.
- */
-export function foldItem(byId: Map<string, TaskSummary>, item: unknown): boolean {
-  if (!isRecord(item) || item.type !== "tool_call") return false;
-  const data = recognizeToolCall(item as unknown as ToolCallItemLike);
-  if (!data) return false;
-  // Merge, don't replace: older completion messages predate details.tasks
-  // and would otherwise erase the command/createdAt the handle provided.
-  for (const task of data.tasks) {
+/** Merge incoming task snapshots into a map without rolling terminal states back to active. */
+export function mergeTasks(byId: Map<string, TaskSummary>, tasks: readonly TaskSummary[]): boolean {
+  if (tasks.length === 0) return false;
+  for (const task of tasks) {
     const previous = byId.get(task.id);
     // A terminal state never rolls back to an active one: late wait previews
     // or stale snapshots may still arrive after the completion landed. Other
@@ -403,6 +395,20 @@ export function foldItem(byId: Map<string, TaskSummary>, item: unknown): boolean
     byId.set(task.id, { ...previous, ...task });
   }
   return true;
+}
+
+/**
+ * Fold one timeline item into the task map (latest mention wins). Returns
+ * true when the map changed. Entries arrive in seq order, so a plain
+ * handle later overwritten by a wait/list snapshot converges correctly.
+ */
+export function foldItem(byId: Map<string, TaskSummary>, item: unknown): boolean {
+  if (!isRecord(item) || item.type !== "tool_call") return false;
+  const data = recognizeToolCall(item as unknown as ToolCallItemLike);
+  if (!data) return false;
+  // Merge, don't replace: older completion messages predate details.tasks
+  // and would otherwise erase the command/createdAt the handle provided.
+  return mergeTasks(byId, data.tasks);
 }
 
 export function foldTimeline(entries: readonly TimelineEntryLike[]): TaskSummary[] {

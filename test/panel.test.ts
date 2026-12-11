@@ -43,10 +43,11 @@ test('TUI panel selects, expands, cancels, refreshes and releases resources on c
     const b = await pi.call('bash', { command: longCommand, __meantime__: 'background' });
     const idA = (a.result.details as Snapshot).id, idB = (b.result.details as Snapshot).id;
     const opening = command();
-    assert.equal(text().split('\n')[0], 'meantime');
+    assert.match(text().split('\n')[0]!, /^meantime\s+!● 2$/);
     assert.ok(text().indexOf(longCommand) < text().indexOf("first command"));
     panel!.handleInput!('\r');
     assert.ok(text().includes(longCommand));
+    assert.ok(text().indexOf(idB) < text().indexOf('first command'), 'expanded details render inline directly under the selected row');
     const changedBefore = renders, updateSecond = update!;
     await sleep(2);
     await pi.call('bash', { command: 'third command', __meantime__: 'background' });
@@ -65,6 +66,11 @@ test('TUI panel selects, expands, cancels, refreshes and releases resources on c
     panel!.handleInput!('c');
     assert.equal(aborts, 1);
     assert.match(text(), /!●/, 'cancellation request keeps the running row with a warning glyph');
+    assert.match(text(), new RegExp(`Cancellation requested for ${idB}`));
+    panel!.handleInput!('d');
+    assert.match(text(), /Detached 0 call\(s\) to background\./);
+    panel!.handleInput!('r');
+    assert.match(text(), /Managed tool registry refreshed\./);
     const cancel = t.mock.method(TaskRuntime.prototype, 'cancel', () => { throw new Error('Recovered task has no live local controller'); });
     panel!.handleInput!('c');
     assert.match(text(), /Recovered task has no live local controller/);
@@ -86,7 +92,7 @@ test('TUI panel selects, expands, cancels, refreshes and releases resources on c
     const reopened = command();
     panel!.handleInput!('\r');
     assert.match(text(), /recent output/);
-    assert.match(text(), /◉/, 'the cooperatively cancelled task settles with the completed seal');
+    assert.match(text(), /✓/, 'the cooperatively cancelled task settles with the completed glyph');
     await sleep(10); assert.equal(pi.notifications.length, 1);
     panel!.handleInput!('\u001b'); await reopened;
     assert.equal(closed, 2);

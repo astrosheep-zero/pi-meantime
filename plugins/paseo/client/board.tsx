@@ -10,6 +10,7 @@ import { typography } from "./typography.js";
 import { Pip, StatusRule } from "./task-view.js";
 import { ListCard, ListTitle } from "./task-card.js";
 import { loadBoardTasks } from "./board-data.js";
+import { syncBoardTasks } from "./pill-store.js";
 
 /** Read-only task inventory folded from the complete timeline, including older pages. */
 export function MeantimeBoard({ agentId, theme, layout }: PluginAgentPanelProps) {
@@ -31,7 +32,9 @@ export function MeantimeBoard({ agentId, theme, layout }: PluginAgentPanelProps)
         const byId = new Map(history.map(task => [task.id, task]));
         for (const item of updates) foldItem(byId, item);
         loading = undefined;
-        setTasks(sortTasks([...byId.values()]));
+        const sorted = sortTasks([...byId.values()]);
+        setTasks(sorted);
+        syncBoardTasks(agentId, sorted);
         setError(null);
       }).catch((cause: unknown) => {
         if (!cancelled && ticket === generation) {
@@ -53,7 +56,10 @@ export function MeantimeBoard({ agentId, theme, layout }: PluginAgentPanelProps)
       setTasks(prev => {
         if (!prev) return prev;
         const byId = new Map(prev.map(task => [task.id, task]));
-        return foldItem(byId, inner.item) ? sortTasks([...byId.values()]) : prev;
+        if (!foldItem(byId, inner.item)) return prev;
+        const sorted = sortTasks([...byId.values()]);
+        syncBoardTasks(agentId, sorted);
+        return sorted;
       });
     });
     subscription.ready.then(() => { if (!cancelled) load(); }).catch((cause: unknown) => {

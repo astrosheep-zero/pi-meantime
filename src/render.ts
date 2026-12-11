@@ -1,4 +1,4 @@
-import { Box, Text, stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { Box, Text, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { keyHint } from '@earendil-works/pi-coding-agent';
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './schema.ts';
@@ -15,7 +15,7 @@ interface RenderOptions { expanded?: boolean; isPartial?: boolean; outputPad?: n
 interface WaitDisplay { waitOutcome?: unknown; waitedMs?: unknown; timeoutMs?: unknown; waitStartedAt?: unknown }
 const GLYPHS: Record<string, [glyph: string, color: ThemeColor]> = {
   running: ['●', 'warning'], waiting: ['●', 'warning'], queued: ['●', 'warning'], started: ['●', 'warning'], cancel_requested: ['●', 'warning'],
-  completed: ['◉', 'success'], failed: ['✕', 'error'], cancelled: ['⊘', 'dim'], outcome_unknown: ['?', 'dim'],
+  completed: ['✓', 'success'], failed: ['✕', 'error'], cancelled: ['⊘', 'dim'], outcome_unknown: ['?', 'dim'],
 };
 export function stateGlyph(theme: RenderTheme, state: string): string {
   const [glyph, color] = GLYPHS[state] ?? ['?', 'dim'];
@@ -174,25 +174,76 @@ function footer(task: TaskDisplay, now: number, wait?: WaitDisplay): string {
     task.notificationError ?? (task.notification === 'failed' ? 'notification failed' : ''), task.state === 'cancel_requested' ? 'cancel requested' : '',
     timeout !== undefined ? `timeout ${formatDuration(timeout)}` : ''].filter(Boolean).join(' · ');
 }
-function detailBlock(task: TaskDisplay, theme: RenderTheme, width: number, output = '', wait?: WaitDisplay, now = Date.now(), status?: string, withRule = true): string[] {
+function detailBlock(task: TaskDisplay, theme: RenderTheme, width: number, output = '', wait?: WaitDisplay, now = Date.now(), status?: string, withRule = true, maxLines = 40): string[] {
   const rule = failedTask(task) || !withRule ? '' : ruleLine(task, theme, width, now, wait);
+  const allTail = tailLines(output);
+  const omitted = Math.max(0, allTail.length - maxLines);
+  const tail = [
+    ...(omitted > 0 ? [theme.fg('dim', `  … ${omitted} earlier line${omitted === 1 ? '' : 's'}`)] : []),
+    ...allTail.slice(-maxLines).map(line => theme.fg('toolOutput', `  ${line}`)),
+  ];
   return [taskLine(task, theme, width, now, status), ...(rule ? [rule] : []),
     ...commandBlock(task, theme, width),
-    ...tailLines(output).slice(-40).map(line => theme.fg('toolOutput', `  ${line}`)),
+    ...tail,
     theme.fg('dim', `  ${footer(task, now, wait)}`)];
 }
-export function panelDetails(task: TaskDisplay, theme: RenderTheme, width: number, output: string): string[] {
-  return detailBlock(task, theme, width, output).slice(1);
+export function panelDetails(task: TaskDisplay, theme: RenderTheme, width: number, output: string, now = Date.now(), maxLines = 12): string[] {
+  return detailBlock(task, theme, width, output, undefined, now, undefined, true, maxLines).slice(1);
 }
-export function listHeading(tasks: TaskDisplay[], theme: RenderTheme): string {
+export interface PanelView {
+  tasks: readonly TaskDisplay[];
+  selectedId?: string;
+  expandedId?: string;
+  scrollTop: number;
+  pageSize: number;
+  outputOf(task: TaskDisplay): string;
+  feedback?: { text: string; isError?: boolean };
+}
+function taskCounts(tasks: readonly TaskDisplay[], theme: RenderTheme): string[] {
   const groups: [count: number, glyph: string, color: ThemeColor][] = [
-    [tasks.filter(task => !active(task) && task.state === 'completed' && !task.exitCode).length, '◉', 'success'],
-    [tasks.filter(task => !active(task) && failedTask(task)).length, '✕', 'error'],
     [tasks.filter(active).length, '●', 'warning'],
+    [tasks.filter(task => !active(task) && failedTask(task)).length, '✕', 'error'],
+    [tasks.filter(task => !active(task) && task.state === 'completed' && !task.exitCode).length, '✓', 'success'],
     [tasks.filter(task => !active(task) && task.state !== 'completed' && !failedTask(task)).length, '⊘', 'dim'],
   ];
-  const counts = groups.filter(([count]) => count > 0).map(([count, glyph, color]) => `${theme.fg(color, glyph)} ${theme.fg('dim', `${count}`)}`);
+  return groups.filter(([count]) => count > 0).map(([count, glyph, color]) => `${theme.fg(color, glyph)} ${theme.fg('dim', `${count}`)}`);
+}
+export function listHeading(tasks: TaskDisplay[], theme: RenderTheme): string {
+  const counts = taskCounts(tasks, theme);
   return `${theme.bold('meantime')} list${counts.length ? ` ${counts.join(theme.fg('dim', ' · '))}` : ''}`;
+}
+export function renderTaskPanel(view: PanelView, theme: RenderTheme, width: number, now = Date.now()): string[] {
+  const safeWidth = Math.max(1, width);
+  const counts = taskCounts(view.tasks, theme);
+  const heading = counts.length
+    ? `${theme.bold('meantime')}  ${counts.join(theme.fg('dim', ' · '))}`
+    : `${theme.bold('meantime')}  ${theme.fg('muted', 'no tasks')}`;
+  const divider = theme.fg('dim', '─'.repeat(safeWidth));
+  const lines: string[] = [heading, divider];
+  if (!view.tasks.length) {
+    lines.push(theme.fg('muted', '  no background tasks'));
+  } else {
+    const start = Math.max(0, Math.min(view.scrollTop, Math.max(0, view.tasks.length - 1)));
+    const visible = view.tasks.slice(start, start + view.pageSize);
+    if (start > 0) lines.push(theme.fg('dim', `  ↑ ${start} more`));
+    const rowWidth = Math.max(1, safeWidth - 2);
+    for (const task of visible) {
+      const prefix = task.id === view.selectedId ? theme.fg('accent', '▎ ') : '  ';
+      lines.push(`${prefix}${taskLine(task, theme, rowWidth, now)}`);
+      if (task.id === view.expandedId) {
+        const detailWidth = Math.max(1, safeWidth - 2);
+        for (const detail of panelDetails(task, theme, detailWidth, view.outputOf(task), now, 12)) {
+          lines.push(`  ${detail}`);
+        }
+      }
+    }
+    const below = view.tasks.length - (start + visible.length);
+    if (below > 0) lines.push(theme.fg('dim', `  ↓ ${below} more`));
+  }
+  lines.push(divider);
+  if (view.feedback) lines.push(theme.fg(view.feedback.isError ? 'error' : 'accent', view.feedback.text));
+  lines.push(theme.fg('dim', '↑/↓ select · Enter expand · c cancel · d detach · r rescan · q close'));
+  return lines.flatMap(line => wrapTextWithAnsi(line, safeWidth));
 }
 /**
  * Batch waits keep a title line under the call line; it names only what the
