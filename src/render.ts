@@ -140,12 +140,15 @@ export function taskLine(task: TaskDisplay, theme: RenderTheme, width = 100, now
   const facts = [state, task.exitCode !== undefined && task.exitCode !== 0 ? `exit ${task.exitCode}` : '', status === undefined ? elapsedText(task, now) : ''].filter(Boolean).join(' · ');
   const tail = status && active(task) && !state ? status : '';
   const suffix = facts || tail ? `  ${theme.fg('dim', facts)}${facts && tail ? theme.fg('dim', ' · ') : ''}${tail}` : '';
+  return truncateToWidth(`${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} ${commandTitle(task, theme, width - visibleWidth(suffix) - 2)}${suffix}`, width, '…');
+}
+/** First command line with its program name in bold, `+N lines` when there is more, fit to `width`. */
+function commandTitle(task: TaskDisplay, theme: RenderTheme, width: number): string {
   const parts = clean(taskCommand(task) ?? '').split('\n');
   const title = [task.command === undefined ? task.tool : '', parts[0]!.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' ');
   const hint = parts.length > 1 ? ` +${parts.length - 1} line${parts.length === 2 ? "" : "s"}` : '';
   const head = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*\S+/.exec(title)?.[0] ?? '';
-  const command = truncateToWidth(theme.bold(head) + title.slice(head.length), Math.max(1, width - visibleWidth(suffix + hint) - 2), theme.fg('dim', '…')) + theme.fg('dim', hint);
-  return truncateToWidth(`${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} ${command}${suffix}`, width, '…');
+  return truncateToWidth(theme.bold(head) + title.slice(head.length), Math.max(1, width - visibleWidth(hint)), theme.fg('dim', '…')) + theme.fg('dim', hint);
 }
 /** Collapsed task row: the title line, then its rule — or the last error lines when failed. */
 function collapsedRows(task: TaskDisplay, theme: RenderTheme, width: number, now: number, output?: string, wait?: WaitDisplay, status?: string, rule = true): string[] {
@@ -168,7 +171,7 @@ function tailLines(tail: string): string[] { return clean(tail).trimEnd().split(
 function footer(task: TaskDisplay, now: number, wait?: WaitDisplay): string {
   const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour12: false });
   const range = task.createdAt === undefined ? '' : task.endedAt !== undefined ? `${clock(task.createdAt)} → ${clock(task.endedAt)}`
-    : active(task) ? `${clock(task.createdAt)} → ${clock(now)}` : `started ${clock(task.createdAt)}`;
+    : active(task) ? `${clock(task.createdAt)} → now` : `started ${clock(task.createdAt)}`;
   const { timeout } = waitSeconds(wait ?? {}), ran = wait !== undefined ? elapsedText(task, now) : '';
   return [task.id, range, ran ? `ran ${ran}` : '', task.outputPath, task.recovered ? 'recovered' : '', task.isError && task.state !== 'failed' ? 'error reported' : '',
     task.notificationError ?? (task.notification === 'failed' ? 'notification failed' : ''), task.state === 'cancel_requested' ? 'cancel requested' : '',
@@ -187,18 +190,6 @@ function detailBlock(task: TaskDisplay, theme: RenderTheme, width: number, outpu
     ...tail,
     theme.fg('dim', `  ${footer(task, now, wait)}`)];
 }
-export function panelDetails(task: TaskDisplay, theme: RenderTheme, width: number, output: string, now = Date.now(), maxLines = 12): string[] {
-  return detailBlock(task, theme, width, output, undefined, now, undefined, true, maxLines).slice(1);
-}
-export interface PanelView {
-  tasks: readonly TaskDisplay[];
-  selectedId?: string;
-  expandedId?: string;
-  scrollTop: number;
-  pageSize: number;
-  outputOf(task: TaskDisplay): string;
-  feedback?: { text: string; isError?: boolean };
-}
 function taskCounts(tasks: readonly TaskDisplay[], theme: RenderTheme): string[] {
   const groups: [count: number, glyph: string, color: ThemeColor][] = [
     [tasks.filter(active).length, '●', 'warning'],
@@ -212,38 +203,103 @@ export function listHeading(tasks: TaskDisplay[], theme: RenderTheme): string {
   const counts = taskCounts(tasks, theme);
   return `${theme.bold('meantime')} list${counts.length ? ` ${counts.join(theme.fg('dim', ' · '))}` : ''}`;
 }
+
+export interface PanelView {
+  tasks: readonly TaskDisplay[];
+  selectedId?: string;
+  scrollTop: number;
+  pageSize: number;
+  /** Concurrency cap, shown as `n/max running`. */
+  maxRunning: number;
+  previewLines: number;
+  /** Selected task's recent output for the preview pane. */
+  output: string;
+  feedback?: { text: string; isError?: boolean };
+}
+export interface LogView {
+  task: TaskDisplay;
+  /** Output already wrapped by `wrapLog` at the same width. */
+  lines: readonly string[];
+  /** First shown line; undefined follows the tail. */
+  top?: number;
+  pageSize: number;
+  feedback?: { text: string; isError?: boolean };
+}
+/** Panel heading: what is live and what went wrong come first, in words. */
+function panelSummary(view: PanelView, theme: RenderTheme): string {
+  const { tasks } = view;
+  const running = tasks.filter(active).length, failed = tasks.filter(task => !active(task) && failedTask(task)).length;
+  const done = tasks.filter(task => !active(task) && task.state === 'completed' && !task.exitCode).length;
+  const cancelled = tasks.filter(task => !active(task) && !failedTask(task) && task.state === 'cancelled').length;
+  const unknown = tasks.length - running - failed - done - cancelled;
+  const unsent = tasks.filter(task => task.notification === 'failed').length;
+  if (!tasks.length) return theme.fg('muted', 'no tasks');
+  return [
+    running ? theme.fg('warning', `${running}/${view.maxRunning} running`) : '',
+    failed ? theme.fg('error', `${failed} failed`) : '',
+    done ? theme.fg('success', `${done} done`) : '',
+    cancelled ? theme.fg('dim', `${cancelled} cancelled`) : '',
+    unknown ? theme.fg('dim', `${unknown} unknown`) : '',
+    unsent ? theme.fg('error', `${unsent} notify failed`) : '',
+  ].filter(Boolean).join(theme.fg('dim', ' · '));
+}
+/** Panel row: glyph and command on the left, state, exit, short id and time right-aligned. */
+function panelRow(task: TaskDisplay, theme: RenderTheme, width: number, now: number): string {
+  const state = task.state === 'cancel_requested' ? 'cancelling' : ['running', 'completed', 'failed'].includes(task.state) ? ''
+    : ['waiting', 'queued', 'started', 'cancelled'].includes(task.state) ? task.state : 'unknown';
+  const meta = theme.fg('dim', [state, task.exitCode ? `exit ${task.exitCode}` : '', task.notification === 'failed' ? 'notify failed' : '',
+    shortId(task.id), elapsedText(task, now)].filter(Boolean).join(' · '));
+  const glyph = `${stateGlyph(theme, task.exitCode ? 'failed' : task.state)} `;
+  const command = commandTitle(task, theme, Math.max(1, width - visibleWidth(glyph + meta) - 2));
+  const gap = Math.max(2, width - visibleWidth(glyph + command + meta));
+  return truncateToWidth(`${glyph}${command}${' '.repeat(gap)}${meta}`, width, '…');
+}
+function fit(line: string, width: number): string { return truncateToWidth(line, Math.max(1, width), '…'); }
+/** Master–detail panel: the task list on top, the selected task's live output below. */
 export function renderTaskPanel(view: PanelView, theme: RenderTheme, width: number, now = Date.now()): string[] {
-  const safeWidth = Math.max(1, width);
-  const counts = taskCounts(view.tasks, theme);
-  const heading = counts.length
-    ? `${theme.bold('meantime')}  ${counts.join(theme.fg('dim', ' · '))}`
-    : `${theme.bold('meantime')}  ${theme.fg('muted', 'no tasks')}`;
-  const divider = theme.fg('dim', '─'.repeat(safeWidth));
-  const lines: string[] = [heading, divider];
-  if (!view.tasks.length) {
-    lines.push(theme.fg('muted', '  no background tasks'));
-  } else {
-    const start = Math.max(0, Math.min(view.scrollTop, Math.max(0, view.tasks.length - 1)));
+  width = Math.max(1, width);
+  const divider = theme.fg('dim', '─'.repeat(width));
+  const lines: string[] = [`${theme.bold('meantime')}  ${panelSummary(view, theme)}`, divider];
+  const selected = view.tasks.find(task => task.id === view.selectedId);
+  if (!selected) lines.push(theme.fg('muted', '  no background tasks'));
+  else {
+    const start = Math.max(0, Math.min(view.scrollTop, view.tasks.length - 1));
     const visible = view.tasks.slice(start, start + view.pageSize);
     if (start > 0) lines.push(theme.fg('dim', `  ↑ ${start} more`));
-    const rowWidth = Math.max(1, safeWidth - 2);
     for (const task of visible) {
-      const prefix = task.id === view.selectedId ? theme.fg('accent', '▎ ') : '  ';
-      lines.push(`${prefix}${taskLine(task, theme, rowWidth, now)}`);
-      if (task.id === view.expandedId) {
-        const detailWidth = Math.max(1, safeWidth - 2);
-        for (const detail of panelDetails(task, theme, detailWidth, view.outputOf(task), now, 12)) {
-          lines.push(`  ${detail}`);
-        }
-      }
+      lines.push(`${task === selected ? theme.fg('accent', '▎ ') : '  '}${panelRow(task, theme, width - 2, now)}`);
     }
-    const below = view.tasks.length - (start + visible.length);
+    const below = view.tasks.length - start - visible.length;
     if (below > 0) lines.push(theme.fg('dim', `  ↓ ${below} more`));
+    lines.push(divider, theme.fg('dim', fit(footer(selected, now), width)));
+    lines.push(...commandBlock(selected, theme, width - 2).slice(0, 3).map(line => fit(line, width)));
+    const output = tailLines(view.output).slice(-view.previewLines).map(line => theme.fg('toolOutput', fit(`  ${line}`, width)));
+    if (!output.length) output.push(theme.fg('muted', active(selected) ? '  no output yet' : '  no output'));
+    while (output.length < view.previewLines) output.push('');
+    lines.push(...output);
   }
   lines.push(divider);
   if (view.feedback) lines.push(theme.fg(view.feedback.isError ? 'error' : 'accent', view.feedback.text));
-  lines.push(theme.fg('dim', '↑/↓ select · Enter expand · c cancel · d detach · r rescan · q close'));
-  return lines.flatMap(line => wrapTextWithAnsi(line, safeWidth));
+  lines.push(theme.fg('dim', !selected ? 'q close' : `↑/↓ select · Enter full log${active(selected) ? ' · c cancel' : ''} · q close`));
+  return lines.flatMap(line => wrapTextWithAnsi(line, width));
+}
+/** Full output wrapped to the log view's text width; blank lines kept. */
+export function wrapLog(output: string, width: number): string[] {
+  const text = clean(output).trimEnd();
+  return text ? text.split('\n').flatMap(line => line ? wrapTextWithAnsi(line, Math.max(1, width - 2)) : ['']) : [];
+}
+/** One task's whole output, scrollable; follows the tail until scrolled up. */
+export function renderLogView(view: LogView, theme: RenderTheme, width: number, now = Date.now()): string[] {
+  width = Math.max(1, width);
+  const divider = theme.fg('dim', '─'.repeat(width));
+  const total = view.lines.length, page = Math.max(1, view.pageSize);
+  const start = Math.max(0, Math.min(view.top ?? Infinity, total - page)), shown = view.lines.slice(start, start + page);
+  const position = total ? `${start + 1}–${start + shown.length} of ${total}${view.top === undefined ? ' · following' : ''}` : 'no output';
+  const lines = [panelRow(view.task, theme, width, now), theme.fg('dim', fit(footer(view.task, now), width)), divider,
+    ...shown.map(line => theme.fg('toolOutput', `  ${line}`)), divider];
+  if (view.feedback) lines.push(theme.fg(view.feedback.isError ? 'error' : 'accent', view.feedback.text));
+  lines.push(theme.fg('dim', `${position} · ↑/↓ PgUp/PgDn g/G scroll${active(view.task) ? ' · c cancel' : ''} · Esc back · q close`));
+  return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 /**
  * Batch waits keep a title line under the call line; it names only what the

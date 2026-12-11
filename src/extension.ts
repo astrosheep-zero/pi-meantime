@@ -1,3 +1,4 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { keyHint } from '@earendil-works/pi-coding-agent';
 import { Text, getCapabilities, getImageDimensions, imageFallback, stripTerminalSequences,
   matchesKey } from '@earendil-works/pi-tui';
@@ -7,7 +8,7 @@ import { override } from './codemode.ts';
 import { captureSession, manageTools } from './host.ts';
 import type { HostSession, ManagedCall } from './host.ts';
 import { CONTROL, isRecord, projectResult } from './schema.ts';
-import { detachReasonSuffix, renderCompletion, renderMeantimeCall, renderTaskPanel, renderTaskResult } from './render.ts';
+import { detachReasonSuffix, renderCompletion, renderLogView, renderMeantimeCall, renderTaskPanel, renderTaskResult, wrapLog } from './render.ts';
 import { TaskRuntime } from './runtime.ts';
 import { CompletionDelivery } from './notifications.ts';
 import type { Snapshot, View, TaskRecord, IndexChange } from './runtime.ts';
@@ -131,6 +132,16 @@ function storedResult(task: Snapshot, source: Result, budget?: { remaining: numb
 }
 
 /** Runtime/UI composition. Pi-specific interception is isolated in host.ts. */
+/** Last `limit` bytes of a log file, starting at a whole line when cut. */
+function readTail(path: string, limit: number): string {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size, length = Math.min(size, limit), buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, size - length);
+    const text = buffer.toString('utf8');
+    return length < size ? text.slice(text.indexOf('\n') + 1) : text;
+  } finally { closeSync(fd); }
+}
 export function install(pi: PiHost, options: InstallOptions): { dispose(): Promise<void>; inspect(): unknown } {
   const { config } = options;
   let host: ReturnType<typeof manageTools> | undefined;
@@ -177,36 +188,62 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     const r = assertRuntime(ctx);
     closePanel?.();
     await ctx.ui.custom<void>((tui, theme, _keys, done) => {
-      const PAGE_SIZE = 10;
-      let selected: string | undefined, expanded: string | undefined;
-      let scrollTop = 0;
-      let tasks: Snapshot[] = [];
+      const PAGE_SIZE = 8, PREVIEW_LINES = 6, LOG_PAGE = 20;
+      let selected: string | undefined, scrollTop = 0, tasks: Snapshot[] = [];
+      /** Open full-log view: its task, wrapped lines from the last render, and first shown line (undefined follows the tail). */
+      let log: { id: string; output: string; lines: string[]; top?: number } | undefined;
+      let armed: string | undefined;
       let feedback: { text: string; isError?: boolean } | undefined;
       let closed = false;
       const close = () => { if (closed) return; closed = true; dispose(); done(); };
+      const liveOutput = (task: Snapshot) => r.tasks.get(task.id)?.outputTail ?? task.progress ?? '';
+      const fullOutput = (task: Snapshot) => {
+        if (task.outputPath) try { return readTail(task.outputPath, 1 << 20); } catch { /* Fall back to what memory still holds. */ }
+        const result = r.tasks.get(task.id)?.result;
+        return result ? result.content.filter(b => b.type === 'text').map(b => b.text).join('\n') : liveOutput(task);
+      };
       const syncSelection = () => {
-        if (!tasks.length) { selected = undefined; expanded = undefined; scrollTop = 0; return; }
-        let index = selected ? tasks.findIndex(task => task.id === selected) : 0;
-        if (index < 0) index = 0;
+        if (!tasks.length) { selected = undefined; log = undefined; scrollTop = 0; return; }
+        const index = Math.max(0, tasks.findIndex(task => task.id === selected));
         selected = tasks[index]!.id;
-        if (expanded && !tasks.some(task => task.id === expanded)) expanded = undefined;
         if (index < scrollTop) scrollTop = index;
         else if (index >= scrollTop + PAGE_SIZE) scrollTop = index - PAGE_SIZE + 1;
-        scrollTop = Math.max(0, Math.min(scrollTop, Math.max(0, tasks.length - PAGE_SIZE)));
+        scrollTop = Math.max(0, Math.min(scrollTop, tasks.length - PAGE_SIZE));
+        const open = log && tasks.find(task => task.id === log!.id);
+        if (log && !open) log = undefined;
+        else if (log && open) log.output = fullOutput(open);
       };
-      const refresh = () => {
-        tasks = r.list();
-        syncSelection();
-        tui.requestRender();
-      };
+      const refresh = () => { tasks = r.list(); syncSelection(); tui.requestRender(); };
       const move = (delta: number) => {
-        if (!tasks.length) return;
-        const current = Math.max(0, tasks.findIndex(task => task.id === selected));
-        const next = Math.max(0, Math.min(tasks.length - 1, current + delta));
-        selected = tasks[next]!.id;
-        feedback = undefined;
-        syncSelection();
+        const next = Math.max(0, Math.min(tasks.length - 1, tasks.findIndex(task => task.id === selected) + delta));
+        selected = tasks[next]?.id;
+        syncSelection(); tui.requestRender();
+      };
+      /** Positive scrolls up; reaching the end resumes following. */
+      const scroll = (delta: number) => {
+        const end = Math.max(0, log!.lines.length - LOG_PAGE);
+        const top = Math.max(0, Math.min(end, (log!.top ?? end) - delta));
+        log!.top = top >= end ? undefined : top;
         tui.requestRender();
+      };
+      /** First `c` on a live task arms, the second cancels; anything else disarms. */
+      const cancel = () => {
+        const task = tasks.find(item => item.id === (log?.id ?? selected));
+        if (!task) return;
+        if (task.localRunning && armed !== task.id) {
+          armed = task.id;
+          feedback = { text: `Press c again to cancel ${task.id}.` };
+          tui.requestRender();
+          return;
+        }
+        armed = undefined;
+        try {
+          const settled = r.cancel(task.id);
+          feedback = { text: settled.localRunning && settled.cancelRequestedAt ? `Cancellation requested for ${settled.id}.` : `Task ${settled.id}: ${settled.state}.` };
+        } catch (cause) {
+          feedback = { text: cause instanceof Error ? cause.message : String(cause), isError: true };
+        }
+        refresh();
       };
       const timer = setInterval(() => {
         if (tasks.some(task => task.localRunning || ['running', 'waiting', 'queued', 'started', 'cancel_requested'].includes(task.state))) refresh();
@@ -219,50 +256,41 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       refresh();
       return {
         render(width) {
+          const task = log && tasks.find(item => item.id === log!.id);
+          if (log && task) {
+            log.lines = wrapLog(log.output, width);
+            return renderLogView({ task, lines: log.lines, top: log.top, pageSize: LOG_PAGE, feedback }, theme, width);
+          }
+          const current = tasks.find(item => item.id === selected);
           return renderTaskPanel({
-            tasks, selectedId: selected, expandedId: expanded, scrollTop, pageSize: PAGE_SIZE,
-            outputOf: task => r.tasks.get(task.id)?.outputTail ?? task.progress ?? '',
-            feedback,
+            tasks, selectedId: selected, scrollTop, pageSize: PAGE_SIZE, maxRunning: config.maxRunning,
+            previewLines: PREVIEW_LINES, output: current ? liveOutput(current) : '', feedback,
           }, theme, width);
         },
         invalidate() {},
         handleInput(data) {
-          if (matchesKey(data, 'q') || matchesKey(data, 'escape')) { close(); return; }
-          if (matchesKey(data, 'up') || matchesKey(data, 'k')) { move(-1); return; }
-          if (matchesKey(data, 'down') || matchesKey(data, 'j')) { move(1); return; }
-          if (matchesKey(data, 'enter') || matchesKey(data, 'return')) {
-            if (selected) {
-              expanded = expanded === selected ? undefined : selected;
-              feedback = undefined;
-              tui.requestRender();
-            }
+          if (!matchesKey(data, 'c')) { armed = undefined; feedback = undefined; }
+          if (matchesKey(data, 'c')) { cancel(); return; }
+          if (log) {
+            if (matchesKey(data, 'q')) close();
+            else if (matchesKey(data, 'escape') || matchesKey(data, 'enter') || matchesKey(data, 'return')) { log = undefined; tui.requestRender(); }
+            else if (matchesKey(data, 'up') || matchesKey(data, 'k')) scroll(1);
+            else if (matchesKey(data, 'down') || matchesKey(data, 'j')) scroll(-1);
+            else if (matchesKey(data, 'pageUp')) scroll(LOG_PAGE);
+            else if (matchesKey(data, 'pageDown')) scroll(-LOG_PAGE);
+            else if (data === 'g') scroll(Infinity);
+            else if (data === 'G' || matchesKey(data, 'shift+g')) scroll(-Infinity);
+            else tui.requestRender();
             return;
           }
-          if (matchesKey(data, 'c')) {
-            if (selected) {
-              try {
-                const task = r.cancel(selected);
-                feedback = { text: task.localRunning && task.cancelRequestedAt
-                  ? `Cancellation requested for ${task.id}.`
-                  : `Task ${task.id}: ${task.state}.` };
-              } catch (cause) {
-                feedback = { text: cause instanceof Error ? cause.message : String(cause), isError: true };
-              }
-              refresh();
-            }
-            return;
-          }
-          if (matchesKey(data, 'd')) {
-            const count = manualDetach();
-            feedback = { text: `Detached ${count} call(s) to background.` };
-            refresh();
-            return;
-          }
-          if (matchesKey(data, 'r')) {
-            host?.refresh();
-            feedback = { text: 'Managed tool registry refreshed.' };
-            refresh();
-          }
+          if (matchesKey(data, 'q') || matchesKey(data, 'escape')) close();
+          else if (matchesKey(data, 'up') || matchesKey(data, 'k')) move(-1);
+          else if (matchesKey(data, 'down') || matchesKey(data, 'j')) move(1);
+          else if ((matchesKey(data, 'enter') || matchesKey(data, 'return')) && selected) {
+            const task = tasks.find(item => item.id === selected)!;
+            log = { id: task.id, output: fullOutput(task), lines: [] };
+            tui.requestRender();
+          } else tui.requestRender();
         },
         dispose,
       };
