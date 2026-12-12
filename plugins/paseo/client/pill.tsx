@@ -4,10 +4,9 @@ import type {
   PluginClientContext,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
-import { useEffect, useSyncExternalStore, type ComponentType } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { PillPresentation, PillTone } from "../shared/pill.js";
-import { isActiveTask } from "../shared/tasks.js";
+import type { PillPresentation } from "../shared/pill.js";
 import { TintedCard } from "./card.js";
 import {
   attachAgentPillRegistration,
@@ -17,27 +16,18 @@ import {
   setActivePaseo,
   subscribeAgentPill,
 } from "./pill-store.js";
-import { dividerColor, frameColor, secondaryColor } from "./rows.js";
+import { dividerColor, secondaryColor } from "./rows.js";
 import { ListCard, ListTitle } from "./task-card.js";
 import { Pip, StatusRule } from "./task-view.js";
 import { typography } from "./typography.js";
 
-function makeLampIcon(tone: PillTone) {
-  return function MeantimePillIcon({ theme, size }: PluginButtonIconProps) {
-    return (
-      <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-        <Pip tone={tone} colors={theme.colors} />
-      </View>
-    );
-  };
+function MeantimePillIcon({ theme, size }: PluginButtonIconProps) {
+  return (
+    <View style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <Pip tone="run" colors={theme.colors} />
+    </View>
+  );
 }
-
-const LAMP_ICONS: Record<PillTone, ComponentType<PluginButtonIconProps>> = {
-  run: makeLampIcon("run"),
-  ok: makeLampIcon("ok"),
-  bad: makeLampIcon("bad"),
-  neutral: makeLampIcon("neutral"),
-};
 
 function makePopover(client: PluginClientContext) {
   return function MeantimePillPopover(props: PluginButtonContentProps) {
@@ -55,7 +45,8 @@ function makePopover(client: PluginClientContext) {
       if (agentId) ensureAgentHydrated(agentId);
     }, [agentId]);
 
-    const hasActive = state.tasks.some(isActiveTask);
+    const { tasks, visible } = state.presentation;
+    if (!visible) return null;
 
     return (
       <View style={{ width: layout.compact ? undefined : 460, maxWidth: "100%", backgroundColor: colors.surface0 }}>
@@ -73,24 +64,13 @@ function makePopover(client: PluginClientContext) {
               <Text style={{ ...type.code, color: secondaryColor(colors) }}>{state.error}</Text>
             </TintedCard>
           ) : null}
-          {state.loading && state.tasks.length === 0 ? (
-            <Text style={{ ...type.sm, paddingVertical: 8, color: frameColor(colors) }}>Loading tasks…</Text>
-          ) : (
-            <ListCard
-              theme={theme}
-              layout={layout}
-              defaultOpen
-              data={{
-                source: "meantime",
-                action: "list",
-                tasks: [...state.tasks],
-                total: state.tasks.length,
-                remainingCount: 0,
-                live: true,
-              }}
-              hint={hasActive ? "Ask the agent to cancel a task." : undefined}
-            />
-          )}
+          <ListCard
+            theme={theme}
+            layout={layout}
+            defaultOpen
+            data={{ source: "meantime", action: "list", tasks, total: tasks.length, remainingCount: 0, live: true }}
+            hint="Ask the agent to cancel a task."
+          />
         </ScrollView>
         {agentId ? (
           <View
@@ -158,7 +138,7 @@ export function contributeComposerPills(client: PluginClientContext): () => void
       button: {
         title: initial.title,
         label: initial.label,
-        icon: LAMP_ICONS[initial.tone],
+        icon: MeantimePillIcon,
         visible: initial.visible,
         behavior: { kind: "popover", Content: Popover },
       },
@@ -167,7 +147,6 @@ export function contributeComposerPills(client: PluginClientContext): () => void
       registration.update({
         title: next.title,
         label: next.label,
-        icon: LAMP_ICONS[next.tone],
         visible: next.visible,
       });
     };

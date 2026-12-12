@@ -1,20 +1,16 @@
 import type { PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { pillPresentation, type PillPresentation } from "../shared/pill.js";
-import { foldItem, mergeTasks, sortTasks, type TaskSummary } from "../shared/tasks.js";
+import { foldItem, mergeTasks, type TaskSummary } from "../shared/tasks.js";
 import { loadBoardTasks } from "./board-data.js";
 
 type PaseoApi = PluginClientContext["paseo"];
 
 export interface AgentPillSnapshot {
-  readonly tasks: readonly TaskSummary[];
-  readonly loading: boolean;
   readonly error: string | null;
   readonly presentation: PillPresentation;
 }
 
 const EMPTY_SNAPSHOT: AgentPillSnapshot = {
-  tasks: [],
-  loading: false,
   error: null,
   presentation: pillPresentation([]),
 };
@@ -53,12 +49,9 @@ function getOrCreate(agentId: string): AgentPillEntry {
   return entry;
 }
 
-function commit(entry: AgentPillEntry, patch?: { loading?: boolean; error?: string | null }): void {
-  const tasks = sortTasks([...entry.byId.values()]);
-  const presentation = pillPresentation(tasks);
-  const loading = patch?.loading ?? entry.snapshot.loading;
-  const error = patch?.error !== undefined ? patch.error : entry.snapshot.error;
-  entry.snapshot = { tasks, loading, error, presentation };
+function commit(entry: AgentPillEntry, error = entry.snapshot.error): void {
+  const presentation = pillPresentation([...entry.byId.values()]);
+  entry.snapshot = { error, presentation };
   entry.syncButton?.(presentation);
   for (const listener of entry.listeners) listener();
 }
@@ -73,7 +66,7 @@ function startLoad(entry: AgentPillEntry): void {
   const ticket = ++entry.generation;
   const updates: unknown[] = [];
   entry.loadingBuffer = updates;
-  commit(entry, { loading: true, error: null });
+  if (entry.snapshot.error) commit(entry, null);
   loadBoardTasks(handle.timeline, controller.signal)
     .then(history => {
       if (controller.signal.aborted || ticket !== entry.generation) return;
@@ -82,12 +75,12 @@ function startLoad(entry: AgentPillEntry): void {
       entry.byId = byId;
       entry.hydrated = true;
       entry.loadingBuffer = undefined;
-      commit(entry, { loading: false, error: null });
+      commit(entry, null);
     })
     .catch((cause: unknown) => {
       if (controller.signal.aborted || ticket !== entry.generation) return;
       entry.loadingBuffer = undefined;
-      commit(entry, { loading: false, error: cause instanceof Error ? cause.message : String(cause) });
+      commit(entry, cause instanceof Error ? cause.message : String(cause));
     });
 }
 
@@ -99,7 +92,7 @@ function attachTimeline(entry: AgentPillEntry, hydrate: boolean): void {
     const subscription = handle.timeline.subscribe(event => {
       const inner = event.event;
       if (inner.type === "replacement" || inner.type === "subscription_restored") {
-        if (entry.hydrated || entry.snapshot.tasks.length > 0 || entry.listeners.size > 0) startLoad(entry);
+        if (entry.hydrated || entry.byId.size > 0 || entry.listeners.size > 0) startLoad(entry);
         return;
       }
       if (inner.type !== "timeline") return;
@@ -134,7 +127,7 @@ export function syncBoardTasks(agentId: string, tasks: readonly TaskSummary[]): 
   const entry = getOrCreate(agentId);
   entry.byId = new Map(tasks.map(task => [task.id, task]));
   entry.hydrated = true;
-  commit(entry, { loading: false, error: null });
+  commit(entry, null);
   attachTimeline(entry, false);
 }
 
@@ -176,8 +169,8 @@ export function attachAgentPillRegistration(
   entry.registration = registration;
   entry.syncButton = syncButton;
   syncButton(entry.snapshot.presentation);
-  if (running || entry.snapshot.tasks.length > 0 || entry.listeners.size > 0) {
-    attachTimeline(entry, entry.snapshot.tasks.length > 0 || entry.listeners.size > 0);
+  if (running || entry.byId.size > 0 || entry.listeners.size > 0) {
+    attachTimeline(entry, entry.byId.size > 0 || entry.listeners.size > 0);
   }
 }
 

@@ -10,42 +10,20 @@ const task = (id: string, state: string, extra: Partial<TaskSummary> = {}): Task
   ...extra,
 });
 
-test("composer pill hides with no tasks and surfaces running, failed, and settled summaries", () => {
-  assert.deepEqual(pillPresentation([]), {
-    visible: false,
-    tone: "neutral",
-    label: "bg",
-    title: "Background tasks",
-    activeCount: 0,
-    failedCount: 0,
-    total: 0,
-  });
-
-  const running = pillPresentation([task("mt_11111111", "running"), task("mt_22222222", "completed")]);
-  assert.equal(running.visible, true);
-  assert.equal(running.tone, "run");
-  assert.equal(running.label, "1 running");
-  assert.equal(running.title, "1 running · 2 background tasks");
-
-  const failedOnly = pillPresentation([task("mt_11111111", "failed", { exitCode: 1 })]);
-  assert.equal(failedOnly.visible, true);
-  assert.equal(failedOnly.tone, "bad");
-  assert.equal(failedOnly.label, "1 failed");
-
-  const mixedFailed = pillPresentation([
-    task("mt_11111111", "completed"),
-    task("mt_22222222", "completed", { exitCode: 2 }),
-  ]);
-  assert.equal(mixedFailed.tone, "bad");
-  assert.equal(mixedFailed.label, "2 bg · 1 failed");
-
-  const settledOk = pillPresentation([task("mt_11111111", "completed"), task("mt_22222222", "cancelled")]);
-  assert.equal(settledOk.tone, "ok");
-  assert.equal(settledOk.label, "2 bg");
-
-  const cancelledOnly = pillPresentation([task("mt_11111111", "cancelled")]);
-  assert.equal(cancelledOnly.tone, "neutral");
-  assert.equal(cancelledOnly.label, "1 bg");
+test("composer pill and popover show only running tasks, then disappear on completion", () => {
+  const running = task("mt_11111111", "running");
+  const history = ["completed", "failed", "cancelled", "waiting", "queued", "outcome_unknown"]
+    .map((state, i) => task(`mt_0000000${i}`, state));
+  assert.equal(pillPresentation([]).visible, false);
+  const byId = new Map<string, TaskSummary>();
+  mergeTasks(byId, [running, ...history]);
+  const pill = () => pillPresentation([...byId.values()]);
+  assert.equal(pill().visible, true);
+  assert.equal(pill().label, "1");
+  assert.deepEqual(pill().tasks, [running]);
+  mergeTasks(byId, [{ ...running, state: "failed", exitCode: 1 }]);
+  assert.equal(pill().visible, false);
+  assert.deepEqual(pill().tasks, []);
 });
 
 test("mergeTasks keeps terminal states protected from late active snapshots", () => {
