@@ -1,6 +1,6 @@
 {
   "name": "pi-meantime",
-  "version": "0.9.5",
+  "version": "0.10.0",
   "description": "Pi original-name tools with transparent cooperative background execution",
   "type": "module",
   "license": "MIT",
