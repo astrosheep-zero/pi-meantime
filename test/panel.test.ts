@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { visibleWidth } from '@earendil-works/pi-tui';
+import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth } from '@earendil-works/pi-tui';
 import { install } from '../src/extension.ts';
 import { validateConfig } from '../src/config.ts';
 import type { Context, Outcome } from '../src/protocol.ts';
@@ -27,10 +27,11 @@ test('TUI panel selects, previews, opens full logs, cancels, refreshes and relea
   type Factory = Parameters<Context['ui']['custom']>[0];
   type Component = Awaited<ReturnType<Factory>>;
   let panel: Component | undefined, renders = 0, closed = 0;
+  const keybindings = new KeybindingsManager(TUI_KEYBINDINGS, { 'tui.select.up': 'w', 'tui.select.down': 's' });
   pi.ctx.ui.custom = async factory => new Promise(resolve => {
     panel = factory({ requestRender() { renders++; } } as Parameters<Factory>[0],
       { fg: (color: string, text: string) => color === 'warning' ? `!${text}` : color === 'muted' ? `~${text}` : text, bold: (text: string) => text } as Parameters<Factory>[1],
-      {} as Parameters<Factory>[2], result => { closed++; panel?.dispose?.(); resolve(result); }) as Component;
+      keybindings as unknown as Parameters<Factory>[2], result => { closed++; panel?.dispose?.(); resolve(result); }) as Component;
   });
   const text = () => panel!.render(1000).join('\n');
   const command = (args = '') => pi.commands.get('bg')!(args, pi.ctx);
@@ -62,6 +63,11 @@ test('TUI panel selects, previews, opens full logs, cancels, refreshes and relea
     panel!.handleInput!('\r');
     assert.match(text(), /31 of 31 · following/, 'Enter opens the full log at its tail');
     assert.match(text(), /line 11\b/);
+    assert.equal(panel!.capturesViewportInput, true, 'fullscreen passes viewport keys to the open log');
+    panel!.handleInput!('\x1b[5~');
+    assert.match(text(), /1–20 of 31/);
+    panel!.handleInput!('\x1b[6~');
+    assert.match(text(), /following/);
     panel!.handleInput!('g');
     assert.match(text(), /1–20 of 31/);
     assert.match(text(), /line 0\b/);
@@ -70,14 +76,23 @@ test('TUI panel selects, previews, opens full logs, cancels, refreshes and relea
     assert.match(text(), /1–20 of 34/, 'a scrolled-up log stays put while output grows');
     panel!.handleInput!('G');
     assert.match(text(), /following/);
+    panel!.handleInput!('\x1b[103u');
+    assert.match(text(), /1–20 of 34/, 'Kitty CSI-u g jumps to the top');
+    panel!.handleInput!('G');
     assert.ok(panel!.render(20).every(line => visibleWidth(line) <= 20));
     panel!.handleInput!('\u001b');
     assert.match(text().split('\n')[0]!, /running/, 'Esc returns from the log to the list');
+    assert.equal(panel!.capturesViewportInput, false);
     panel!.handleInput!('c');
     assert.equal(aborts, 0, 'a single c only arms');
     assert.match(text(), new RegExp(`Press c again to cancel ${idB}`));
     panel!.handleInput!('j');
     panel!.handleInput!('k');
+    panel!.handleInput!('w');
+    assert.match(text().split('\n').find(line => line.includes('▎')) ?? '', /third command/, 'configured tui.select.up moves the selection');
+    panel!.handleInput!('s');
+    assert.match(text().split('\n').find(line => line.includes('▎')) ?? '', /npm run integration-tests/, 'configured tui.select.down moves it back');
+    assert.match(text(), /w\/s select/, 'footer hints follow the configured keys');
     panel!.handleInput!('c');
     assert.equal(aborts, 0, 'moving disarms');
     panel!.handleInput!('c');
@@ -88,8 +103,8 @@ test('TUI panel selects, previews, opens full logs, cancels, refreshes and relea
     panel!.handleInput!('c'); panel!.handleInput!('c');
     assert.match(text(), /Recovered task has no live local controller/);
     cancel.mock.restore();
-    panel!.handleInput!('q'); await opening;
-    assert.equal(closed, 1);
+    panel!.handleInput!('\x03'); await opening;
+    assert.equal(closed, 1, 'Ctrl+C closes the panel instead of being swallowed');
     let before = renders;
     t.mock.timers.tick(2000); assert.equal(renders, before, 'closed panel has no timer');
     work.resolve(ok('recent output'));

@@ -7,7 +7,7 @@ import { install } from '../src/extension.ts';
 import { renderTaskResult } from '../src/render.ts';
 import { validateConfig } from '../src/config.ts';
 import type { Config } from '../src/config.ts';
-import type { Content, Outcome, Result, Tool } from '../src/protocol.ts';
+import type { Outcome, Result, Tool } from '../src/protocol.ts';
 import type { Snapshot } from '../src/runtime.ts';
 import { TaskRuntime } from '../src/runtime.ts';
 import { FakePi, basicTool } from './host.ts';
@@ -176,9 +176,7 @@ for (const trigger of ['timeout', 'steer', 'custom', 'shortcut', 'command'] as c
       await sleep(20); assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks[0]!.delivery, 'foreground');
       if (trigger === 'steer') {
         now += 3000; // This legacy transition test steers an already-aged producer.
-        const images: Content[] = [{ type: 'image', data: 'eA==', mimeType: 'image/png' }];
-        const event = { type: 'input' as const, text: 'next', source: 'rpc' as const, streamingBehavior: 'steer' as const, images };
-        assert.deepEqual(await h.pi.emit('input', event), [{ action: 'continue' }]); assert.equal(event.images, images);
+        await h.pi.steer('next');
       } else if (trigger === 'custom') {
         now += 3000; h.pi.isStreaming = true;
         await h.pi.sendCustomMessage({ customType: 'ext', content: 'wake', display: true }, { deliverAs: 'steer', triggerTurn: true });
@@ -219,7 +217,7 @@ test('early manual detach survives later steer and follows the live call, not a 
   try {
     const original = h.pi.call('mcp__held', {}); await entered.promise;
     await h.pi.commands.get('meantime')!('detach', h.pi.ctx);
-    await h.pi.emit('input', { type: 'input', text: 'next', source: 'rpc', streamingBehavior: 'steer' });
+    await h.pi.steer('next'); h.pi.consumeSteer();
     const sibling = h.pi.call('mcp__held', {}); await until(() => bodies === 1);
     approval.resolve(); assert.equal(snapshot(await original).detachReason, 'shortcut');
     assert.equal((h.instance.inspect() as { tasks: Snapshot[] }).tasks.filter(t => t.delivery === 'foreground').length, 1);
@@ -297,7 +295,7 @@ for (const trigger of ['steer', 'custom', 'shortcut', 'command'] as const) test(
     const baseline = await h.pi.call('meantime', { action: 'wait', ids: [id], timeout: 0 });
     const waiting = h.pi.call('meantime', { action: 'wait', ids: [id], timeout: 600 });
     await until(() => h.pi.trace.filter(t => t.type === 'execute' && t.name === 'meantime').length === 2);
-    if (trigger === 'steer') await h.pi.emit('input', { type: 'input', text: 'next', source: 'rpc', streamingBehavior: 'steer' });
+    if (trigger === 'steer') await h.pi.steer('next');
     else if (trigger === 'custom') { h.pi.isStreaming = true; await h.pi.sendCustomMessage({ customType: 'ext', content: 'wake', display: true }, { deliverAs: 'steer', triggerTurn: true }); }
     else if (trigger === 'shortcut') await h.pi.shortcuts.get('ctrl+shift+b')!(h.pi.ctx);
     else await h.pi.commands.get('meantime')!('detach', h.pi.ctx);
@@ -315,7 +313,7 @@ test('disabled steer is non-sticky for existing calls and new waits', async () =
     let returned = false;
     const running = h.pi.call('mcp__slow', {}).then(out => { returned = true; return out; });
     await until(() => h.pi.trace.some(t => t.type === 'execute' && t.name === 'mcp__slow'));
-    await h.pi.emit('input', { type: 'input', text: 'next', source: 'rpc', streamingBehavior: 'steer' });
+    await h.pi.steer('next');
     await sleep(5); assert.equal(returned, false);
     await h.pi.commands.get('bg')!('detach', h.pi.ctx); const { id } = snapshot(await running);
     let waited = false;
@@ -604,8 +602,9 @@ test('a detached producer cannot pass old steer to descendants in a later model 
   try {
     const outer = h.pi.call('mcp__t__outer', {}); await entered.promise;
     now += 3000; // Detach the outer at its startup deadline, then test intent isolation.
-    await h.pi.emit('input', { type: 'input', text: 'next', source: 'rpc', streamingBehavior: 'steer' });
+    await h.pi.steer('next');
     assert.equal(snapshot(await outer).detachReason, 'steer');
+    h.pi.consumeSteer();
     await h.pi.emit('turn_end', { type: 'turn_end' });
     launch.resolve();
     await until(() => h.pi.trace.some(e => e.type === 'execute' && e.name === 'mcp__t__inner'));

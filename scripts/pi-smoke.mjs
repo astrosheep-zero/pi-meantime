@@ -1,5 +1,5 @@
 /** Optional REAL SDK smoke: no external model request, credentials or user configuration.
- * Uses the pinned development dependency @earendil-works/pi-coding-agent@1.3.0.
+ * Uses the pinned development dependency @earendil-works/pi-coding-agent.
  * Scripted provider exercises real model-request/tool/follow-up orchestration.
  * No external provider calls.
  * This exercises official registration, schema processing, native Bash and nested
@@ -17,7 +17,7 @@ import { validateConfig } from '../src/config.ts';
 let sdk;
 try { sdk = await import('@earendil-works/pi-coding-agent'); }
 catch (error) {
-  console.error('REAL_PI_SMOKE_NOT_RUN: install @earendil-works/pi-coding-agent@1.3.0 with Node >=22.19.0.');
+  console.error('REAL_PI_SMOKE_NOT_RUN: install the pinned Pi SDK with Node >=22.19.0.');
   console.error(String(error)); process.exitCode = 2;
 }
 if (sdk) {
@@ -490,14 +490,6 @@ async function completionRace(sdk, root, scenario) {
       assert.equal(result.cancelled, scenario === 'tree-cancel');
       trace.push(`tree ended: idle=${session.isIdle}`);
       assert.equal(session.isIdle, true);
-      if (result.cancelled) {
-        // No tree-end event on cancellation: next run must flush before its first request.
-        await new Promise(r => setTimeout(r, 30));
-        assert.equal(extension.inspect().tasks[0].notification, 'pending');
-        assert.equal(session.messages.filter(m => m.customType === 'meantime-completion').length, 0);
-        trace.push('tree cancelled: still pending, next prompt resumes');
-        await session.prompt('resume after cancelled tree');
-      }
     }
     // Idle producers still run after prompt resolves; give them time to notify.
     await new Promise(r => setTimeout(r, 500));
@@ -521,11 +513,9 @@ async function completionRace(sdk, root, scenario) {
         'completion enters the next model request before settled, even with a debounce pending');
       assert.equal(requests, 3);
     }
-    if (scenario === 'tree-cancel') {
-      const resumed = trace.indexOf('tree cancelled: still pending, next prompt resumes');
-      assert.ok(trace.indexOf('request 3: completion visible=1', resumed) > resumed,
-        'deferred completion must enter the resumed run, not wait for its settled event');
-      assert.equal(requests, 3, 'resuming must not need a separate completion run after the answer');
+    if (tree) {
+      assert.ok(trace.includes('request 3: completion visible=1'), 'tree exit wakes the outbox without another prompt');
+      assert.equal(requests, 3, 'one completion run after navigation or veto');
     }
     if (scenario === 'in-flight') assert.equal(requests, 3, 'active wait consumes its task without another notification turn');
     if (scenario === 'partial') {
@@ -629,11 +619,12 @@ async function controlGuidance(sdk, root) {
       .flatMap(m => m.toolsAdded ?? []).find(t => t.name === 'codemode');
     assert.ok(codemode);
     assert.doesNotMatch(codemode.description, /_mt\b/);
-    for (const { name, exposure } of fixtures.filter(f => f.exposure !== 'deferred')) {
-      assert.equal(codemode.description.split(`${name}(args:`).length - 1, 1, `${exposure}: one inline candidate`);
-    }
-
     const system = providerContexts[0].messages.filter(m => m.role === 'system');
+    const catalog = system.map(m => m.sections?.codemode).join('\n');
+    for (const { name, exposure } of fixtures.filter(f => f.exposure !== 'deferred')) {
+      const entry = exposure === 'direct' ? name + '(args:' : name;
+      assert.equal(catalog.split(entry).length - 1, 1, `${exposure}: one catalog entry`);
+    }
     const section = system.map(m => m.sections?.meantime).find(Boolean);
     assert.ok(section, 'meantime instructions reach the actual provider even in codemode-only mode');
     for (const phrase of ['__meantime__', '"auto" (default', 'moves to background if not finished in time', '"background" (run in background)', '"foreground" (stay in foreground)']) {
@@ -642,7 +633,7 @@ async function controlGuidance(sdk, root) {
     const meaningsInRequest = JSON.stringify(system).split('Background tasks notify automatically when done').length - 1;
     assert.doesNotMatch(section, /_mt\b/);
     assert.equal(meaningsInRequest, 1, 'full control meaning appears only in the shared prompt');
-    console.log('CONTROL_GUIDANCE_PASS: original names unique in codemode description, ALL_TOOLS, searchTools and standalone tool_search; native descriptions unchanged.');
+    console.log('CONTROL_GUIDANCE_PASS: original names unique in codemode section, ALL_TOOLS, searchTools and standalone tool_search; native descriptions unchanged.');
   } finally {
     if (session) await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     await extension?.dispose(); session?.dispose();

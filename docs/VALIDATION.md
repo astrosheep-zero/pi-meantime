@@ -1,6 +1,6 @@
 # 验证与复跑
 
-完整检查使用锁定的原版 **Pi 1.3.0 SDK**；通知集成另覆盖已安装的原版 **Pi 1.5.0 SDK**。不修改 Pi、不注入 Agent 方法、不混用其他版本 Agent 源码。本页说明方法和边界，不保存交付回执或历史验收结论。
+完整检查使用锁定的原版 **Pi 1.10.0 SDK**。不修改 Pi、不注入 Agent 方法、不混用其他版本 Agent 源码。本页说明方法和边界，不保存交付回执或历史验收结论。
 
 ## 本地入口
 
@@ -8,12 +8,13 @@
 
 ```sh
 npm run check
-node --experimental-strip-types --test test/notifications-sdk.test.ts
+npm run test:pi
+node --experimental-strip-types scripts/sdk-cancel-permissions.mjs
 # Actual package entry against another installed host (not an inline install factory):
 PI_TEST_HOST_MODULES=/path/to/pi/node_modules node --experimental-strip-types scripts/package-entry-smoke.mjs
 ```
 
-`npm run check` 包括类型检查、单元/组件回归、真实 SDK 通知及 CodeMode 集成。SDK 使用本地脚本化 provider，无外部模型请求。`scripts/sdk-codemode.mjs` 的精确 usage 与容量预期对应锁定的 1.3.0，不把较新宿主的 usage 字段/FIFO 行为混进 pinned 检查；1.5.0 的独立证据只覆盖通知集成。
+`npm run check` 包括类型检查、单元/组件回归、真实 SDK 通知及 CodeMode 集成。SDK 使用本地脚本化 provider，无外部模型请求。`scripts/sdk-codemode.mjs` 验证脱离后才注册的工具、原生 worker 排队与释放、晚到后代的 usage 和重开后的去重。
 
 验证另一个原版安装的通知集成时，可在 `/tmp` 创建一个仅重定向 vendor 模块来源的 Node preload。它选择安装目录内完整的一套 SDK/Agent/AI，不补造方法或改写宿主：
 
@@ -45,7 +46,7 @@ node --import /tmp/meantime-stock-sdk-loader.mjs --experimental-strip-types --te
 | busy / idle 通知 | busy completion 保留 pending，不移入宿主 steering；公开边界交接每批最多16项，17项最终全部到达；已空闲完成主动发送 triggerTurn:true，无需其他事件；审批 continuation 与压缩结束后恢复推进 |
 | wait 交接前抑制 | 单项/批量成功 wait 抑制尚未交接结果；活跃 waiter 暂停通知；timeout 返回的已有结果被 observed，未返回的结果在 waiter 释放后重新推进；abort 不假装读取、不取消 producer |
 | 失败 / Stop / 清理 | 真实准备拒绝（gated beforeStart + abort + invalid section）只降级 append-only，不再次 wake；250ms/1000ms 有限退避且其他回调不绕过；耗尽失败可见、完整结果保留并保护免裁剪，后批能推进；Stop 取消 retry 并禁止复活，cleanup 取消 generation timers；已消费后 Promise 晚拒绝不重投，也不抑制后续普通 idle 唤起 |
-| 保存 / 生命周期 | 仅真实 message_end 确认消费，消息保存后才持久化 delivered，未落盘回执保留保护；原版真实会话重开不重投已消费消息；session/reload 代次隔离，真实副作用不自动重放；已有工具/CodeMode adapter 的生命周期回归继续通过 |
+| 保存 / 生命周期 | `message_end` 后追加失败不能假确认，核实新增消息后才持久化 delivered，未落盘回执保留保护；原版真实会话重开不重投已消费消息；session/reload 代次隔离，真实副作用不自动重放；已有工具/CodeMode adapter 的生命周期回归继续通过 |
 
 测试对照**不安装扩展时的同一个工具**，不能以 FakePi 代替原生结果语义。通知失败故障注入位于公开 send 边界，另有真实 SDK 准备失败回归；不注入队列能力或构造假的 delivered 回执。跨批不保证 FIFO，测试只钉实际契约。
 
@@ -55,4 +56,4 @@ node --import /tmp/meantime-stock-sdk-loader.mjs --experimental-strip-types --te
 
 不声称完成真实 TUI 按键、RPC transport、远端 HTTP/SSE MCP、认证/晚到 elicitation、小时/天级长跑、断电/fsync 或跨进程并发写入验收。取消沿用原生协作语义，不保证远端回滚；partial updates 不保证经过最终结果钩子脱敏；普通任务晚到 nested bookkeeping / usage 不保证回填旧 transcript。
 
-Pi 1.3.0 树导航取消/失败没有结束事件，可能需等待后续可用事件恢复通知；任务仍可主动 wait 读取。`scripts/pi-smoke.mjs` 与 `scripts/sdk-cancel-permissions.mjs` 是额外的 pinned SDK harness，不等于真实终端验收。主通知契约以当前 `test/notifications-sdk.test.ts` 为准。
+树导航成功和否决都应在空闲后自动恢复通知。`scripts/pi-smoke.mjs` 与 `scripts/sdk-cancel-permissions.mjs` 是额外的 pinned SDK harness，不等于真实终端验收。主通知契约以当前 `test/notifications-sdk.test.ts` 为准。

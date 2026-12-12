@@ -36,7 +36,7 @@ export class FakePi implements PiHost, HostSession {
   readonly commands = new Map<string, (args: string, ctx: Context) => void | Promise<void>>();
   readonly notifications: { content: string; details?: unknown }[] = [];
   readonly journal: unknown[] = [];
-  readonly entries: { type: string; customType?: string; data?: unknown }[] = [];
+  readonly entries: ReturnType<Context['sessionManager']['getEntries']> = [];
   readonly uiMessages: string[] = [];
   readonly uiWidgets = new Map<string, string[]>();
   readonly trace: { type: string; name?: string; id?: string; args?: unknown }[] = [];
@@ -67,6 +67,13 @@ export class FakePi implements PiHost, HostSession {
   isStreaming = false;
   steeringMessages: string[] = [];
   getSteeringMessages(): readonly string[] { return this.steeringMessages; }
+  async waitForIdle(): Promise<void> {
+    if (!this.ctx.isIdle()) await new Promise<void>(resolve => {
+      const off = this.subscribe(event => {
+        if (event.type === 'agent_settled' && this.ctx.isIdle()) { off(); resolve(); }
+      });
+    });
+  }
   async steer(text: string): Promise<void> {
     await this.emit('input', { type: 'input', text, source: 'rpc', streamingBehavior: 'steer' });
     this.steeringMessages.push(text);
@@ -92,7 +99,7 @@ export class FakePi implements PiHost, HostSession {
         this.dispatch(name, args as Record<string, unknown>, `${id}/${++child}`, id, options?.signal ?? signal, options?.onUpdate) },
     }) as ToolContext;
   } };
-  readonly runtime = { refreshTools: () => this.buildLoadout() };
+  readonly runtime = { refreshTools: () => this.buildLoadout(), appendEntry: (type: string, data?: unknown) => this.appendEntry(type, data) };
   readonly resourceLoader = { getExtensions: () => ({ runtime: this.runtime }) };
   getToolDefinition(name: string): Tool | undefined { return this.definitions.get(name); }
   refresh(): void { this.runtime.refreshTools(); }
@@ -147,12 +154,13 @@ export class FakePi implements PiHost, HostSession {
     if (message.customType === 'meantime-completion') {
       this.notifications.push({ ...message, content: typeof message.content === 'string' ? message.content : JSON.stringify(message.content) });
     }
-    // Deterministic fixture receipt; real SDK persistence is tested separately.
-    for (const listener of this.listeners) listener({ type: 'message_end', message: { role: 'custom', ...message } });
+    this.entries.push({ ...message, type: 'custom_message' });
+    this.emitSession({ type: 'message_end', message: { role: 'custom', ...message } });
   }
   appendEntry(customType: string, data?: unknown): void {
     this.journal.push(data); this.entries.push({ type: 'custom', customType, data: structuredClone(data) });
   }
+  appendUsage: PiHost['appendUsage'] = record => { this.entries.push({ type: 'usage', ...record }); };
   async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Outcome> {
     const id = `call_${++this.sequence}`;
     return this.dispatch(name, args, id, undefined, signal);

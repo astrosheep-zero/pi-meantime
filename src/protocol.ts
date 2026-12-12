@@ -1,4 +1,4 @@
-/** Narrow Pi 1.3 shapes shared by runtime/UI and the deterministic host double.
+/** Narrow Pi 1.10 shapes shared by runtime/UI and the deterministic host double.
  * test/sdk-contract.compile.ts checks assignability against the official SDK. */
 import type {
   AgentToolResult, BeforeAgentStartEventResult, ExtensionAPI, ExtensionContext, InputEventResult, ToolCallEventResult,
@@ -31,7 +31,7 @@ export interface Context {
   signal?: AbortSignal;
   isIdle(): boolean;
   sessionManager: { getSessionId(): string; getSessionFile(): string | undefined;
-    getEntries(): { type: string; customType?: string; data?: unknown }[] };
+    getEntries(): { type: string; customType?: string; data?: unknown; details?: unknown; note?: string }[] };
   ui: {
     custom: ExtensionContext['ui']['custom'];
     notify(message: string, type?: 'info' | 'warning' | 'error'): void;
@@ -150,4 +150,5 @@ export interface PiHost {
     description: string; handler: (args: string, ctx: Context) => Promise<void>;
   }): void;
   appendEntry(customType: string, data?: unknown): void;
+  appendUsage: ExtensionAPI['appendUsage'];
 }

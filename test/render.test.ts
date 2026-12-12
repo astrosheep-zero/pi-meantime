@@ -6,7 +6,7 @@ import { elapsedText, formatDuration, renderCompletion, renderMeantimeCall, rend
 import type { TaskDisplay } from '../src/render.ts';
 import { FakePi } from './host.ts';
 const plain = { fg: (_c: string, text: string) => text, bg: (_c: string, text: string) => text, bold: (text: string) => text };
-const render = (component: { render(width: number): string[] } | undefined, width = 100) => component?.render(width).map(line => line.trimEnd()).join('\n').trim() ?? '';
+const render = (component: { render(width: number): readonly string[] } | undefined, width = 100) => component?.render(width).map(line => line.trimEnd()).join('\n').trim() ?? '';
 const done: TaskDisplay = { id: 'mt_a1b2c3d4', tool: 'bash', state: 'completed', command: 'npm test', createdAt: 1000, endedAt: 73000, exitCode: 0, output: '✔ all passed', outputTail: '✔ all passed', outputPath: '/tmp/result.log' };
 const running: TaskDisplay = { id: 'mt_deadbeef', tool: 'bash', state: 'running', command: 'npm watch' };
 const result = (details: unknown, action = 'list', expanded = false, isPartial = false) => render(renderTaskResult({ content: [], details }, { expanded, isPartial }, plain, { args: { action } }, false));

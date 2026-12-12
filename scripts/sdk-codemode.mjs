@@ -1,4 +1,4 @@
-/** Actual Pi 1.3 + in-place builtin execution wrapper + native QuickJS workers.
+/** Pinned Pi SDK + in-place builtin execution wrapper + native QuickJS workers.
  * Offline synthetic provider only. No paid API, install, CLI/TUI or worker patch.
  * Uses the pinned SDK by default; PI_TEST_SDK_MODULES can select installed Pi's
  * node_modules to exercise the bundled host identity as well.
@@ -7,16 +7,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { channel } from 'node:diagnostics_channel';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mock } from 'node:test';
 import { runToolCall } from '@earendil-works/pi-agent-core';
-import { captureCodemodeExecute } from '../src/codemode.ts';
 import { install } from '../src/extension.ts';
 import { validateConfig } from '../src/config.ts';
 const base = process.env.PI_TEST_SDK_MODULES;
 const sdk = base ? await import(base + '/@earendil-works/pi-coding-agent/dist/bundle/index.js') : await import('@earendil-works/pi-coding-agent');
 const { createAssistantMessageEventStream } = base ? await import(base + '/@earendil-works/pi-ai/dist/utils/event-stream.js') : await import('@earendil-works/pi-ai/compat');
-const root = fs.mkdtempSync('/tmp/meantime-native-codemode-');
+const root = fs.mkdtempSync(join(tmpdir(), 'meantime-native-codemode-'));
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = root;
 const config = { autoDetachMs: 50, notifyDebounceMs: 5, shutdownGraceMs: 10 };
@@ -27,7 +28,7 @@ const toolUsage = { input: 3, output: 2, cacheRead: 4, cacheWrite: 6, cacheWrite
 const model = { id: 'probe', name: 'probe', provider: 'anthropic', api: 'anthropic-messages', baseUrl: 'http://invalid', reasoning: false, input: ['text'], cost: usage.cost, contextWindow: 100000, maxTokens: 1000 };
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const gates = new Map(), starts = new Map(), signals = new Map();
-const hooks = [], events = [], contexts = [], plans = [], bodies = [];
+const hooks = [], events = [], contexts = [], plans = [], bodies = [], usageEvents = [];
 const notices = new Map(), originalDetails = new Map();
 let session, generation = 0;
 function gate(key) { gates.set(key, deferred()); starts.set(key, deferred()); }
@@ -46,15 +47,19 @@ const observeWorker = ({ worker }) => {
 };
 workerChannel.subscribe(observeWorker);
 const workersExited = label => bounded(Promise.all([...workerExits]), label);
+process.env.PI_CODEMODE_MAX_WORKERS = '2';
+let fixtureApi, codemodeModels = true;
 const settings = sdk.SettingsManager.inMemory({ defaultTools: ['codemode', 'meantime', 'hold', 'second', 'child'], codemode: { mode: 'only' }, compaction: { enabled: false }, retry: { enabled: false }, cacheWarming: 'off' });
 const loader = new sdk.DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager: settings,
   noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
   // The bundled installed host supplies Jiti's virtual modules. The development
   // SDK's unbundled imports instead use its official inline factory API.
   additionalExtensionPaths: base ? [fileURLToPath(new URL('../index.ts', import.meta.url))] : [],
-  extensionFactories: [{ name: 'codemode', builtin: true, replaceable: true, factory: sdk.createCodemodeExtension() }, ...(!base ? [pi => {
-    install(pi, { config: validateConfig(config), codemodeExecute: captureCodemodeExecute(pi, sdk.createCodemodeExtension) });
+  extensionFactories: [{ name: 'codemode', builtin: true, replaceable: true,
+    factory: pi => sdk.createCodemodeExtension({ models: codemodeModels })(pi) }, ...(!base ? [pi => {
+    install(pi, { config: validateConfig(config) });
   }] : []), pi => {
+    fixtureApi = pi;
     const ownGeneration = ++generation;
     pi.registerTool({ name: 'hold', label: 'hold', description: 'Held fixture', parameters: { type: 'object', properties: { key: { type: 'string' }, uncooperative: { type: 'boolean' } }, required: ['key'] }, outputSchema: { type: 'object' },
       async execute(id, args, signal) {
@@ -63,6 +68,7 @@ const loader = new sdk.DefaultResourceLoader({ cwd: root, agentDir: root, settin
           if (signal.aborted) reject(Error('cancelled'));
           else signal.addEventListener('abort', () => reject(Error('cancelled')), { once: true });
         })]));
+        if (args.key === 'late') pi.appendEntry('codemode-store', { set: { childOwnWrite: true }, delete: [] });
         return { content: [{ type: 'text', text: 'hold' }], details: {}, structuredContent: { value: 40 }, usage: toolUsage };
       } });
     pi.registerTool({ name: 'second', label: 'second', description: 'Second fixture', parameters: { type: 'object', properties: { value: { type: 'number' }, tag: { type: 'string' } } }, outputSchema: { type: 'object' },
@@ -144,8 +150,11 @@ try {
   const originalDefinition = session.getToolDefinition('codemode');
   const originalDescriptors = Object.getOwnPropertyDescriptors(originalDefinition);
   await session.bindExtensions({ mode: 'rpc', onError: e => errors.push(e) });
+  const originalRuntime = loader.getExtensions().runtime;
+  const originalAppendEntry = originalRuntime.appendEntry;
   session.subscribe(e => {
     if (e.type.startsWith('tool_execution') || e.type === 'agent_end') events.push(e);
+    if (e.type === 'entry_appended' && e.entry.type === 'usage') usageEvents.push(e.entry);
     if (e.type === 'message_end' && e.message.customType === 'meantime-completion') {
       for (const id of e.message.details.taskIds) notices.get(id)?.resolve(e.message);
     }
@@ -160,8 +169,24 @@ try {
   assert.equal(native.exposure, 'model-only'); assert.equal(native.defaultActive, false);
   assert.equal(native.constrainedSampling.type, 'grammar');
   assert.deepEqual(Object.keys(native.parameters.properties), ['code'], 'raw grammar/schema unchanged');
-  assert(native.reachesTools({ code: 'return ALL_TOOLS' }) === 'all');
   assert.equal(session.getToolDefinition('meantime').exposure, 'model-only');
+
+  // Resolve only after the root has detached: the script must see the late tool
+  // through the live registry and the tool must not receive our control field.
+  const ready = deferred(), namespace = { name: 'late', description: 'Pending fixture' };
+  fixtureApi.registerPendingNamespace(namespace, ready.promise);
+  const pendingRoot = await prompt('codemode', { code: 'return await tools.late__probe({__meantime__:"foreground"})' }, 'pending-root');
+  const pendingId = taskId(pendingRoot);
+  assert.match(pendingId, /^mt_/);
+  fixtureApi.registerTool({ name: 'late__probe', namespace, exposure: 'codemode', label: 'probe', description: 'Late probe',
+    parameters: { type: 'object', properties: {} },
+    async execute(_id, args) {
+      assert.deepEqual(args, {});
+      return { content: [{ type: 'text', text: 'LATE_OK' }], details: {} };
+    } });
+  ready.resolve();
+  await bounded(control({ action: 'wait', ids: [pendingId], timeout: 5 }), 'late namespace');
+  assert.match(scriptResult(completions().find(c => c.id === pendingId)), /LATE_OK/);
 
   gate('continue');
   const early = await prompt('codemode', { code: 'let local=1; try { const a=await tools.hold({key:"continue"}); local+=a.value; const b=await tools.second({value:local}); store("answer", b.value); return b.value; } finally { text("FINALLY_ONCE"); }' }, 'continuation');
@@ -194,7 +219,7 @@ try {
   assert.deepEqual(completion.result.nestedCalls.calls.map(c => c.id), ['continuation/1', 'continuation/2']);
   assert(completion.result.nestedCalls.complete);
   assert.deepEqual(completion.result.usage, { input: 6, output: 4, cacheRead: 8, cacheWrite: 12, cacheWrite1h: 2, reasoning: 2, totalTokens: 30,
-    cost: { input: 0.0625, output: 0.125, cacheRead: 0.25, cacheWrite: 0.5, total: 0.9375 } });
+    cost: { input: 0.0625, output: 0.125, cacheRead: 0.25, cacheWrite: 0.5, total: 0.9375, totalFromProvider: false } });
   assert.equal(session.getSessionStats().tokens.input, 6, 'completed independently of retrieval');
   for (const child of ['continuation/1', 'continuation/2']) {
     assert.equal(hooks.filter(h => h.kind === 'call' && h.id === child).length, 1);
@@ -238,9 +263,35 @@ try {
   // Explicit child yes is independent even when automatic root detach is OFF.
   // Both unknown-details cases exercise real append-only JSONL and real waits.
   config.autoDetachMs = 0;
+  codemodeModels = false;
   fs.writeFileSync(root + '/settings.json', JSON.stringify({ meantime: config }));
   await bounded(session.reload(), 'reload with automatic detach off'); bindStream();
   assert.deepEqual(Object.getOwnPropertyDescriptors(originalDefinition), originalDescriptors, 'retired builtin fully restored');
+  assert.equal(originalRuntime.appendEntry, originalAppendEntry, 'retired store guard removed');
+  const noModels = await prompt('codemode', { code: 'store("afterReloadOK", true); return typeof models;' }, 'models-disabled');
+  assert.equal(noModels.isError, false);
+  assert.match(noModels.content.map(b => b.text).join(''), /Output:\nundefined$/);
+  assert(session.sessionManager.getEntries().some(e => e.customType === 'codemode-store' && e.data.set.afterReloadOK));
+
+  // Let native QuickJS finish successfully, then Stop before the host commits
+  // the store. The VM, producer, and Stop path are all real; observe the worker only.
+  await workersExited('native workers exited before store race');
+  const stopBeforeCommit = ({ worker }) => worker.on('message', message => {
+    if (message.type !== 'done' || !message.ok) return;
+    queueMicrotask(() => {
+      session.agent.abort();
+      fixtureApi.appendEntry('fixture-note', { survived: true });
+    });
+  });
+  workerChannel.subscribe(stopBeforeCommit);
+  try {
+    const stopped = await prompt('codemode', { code: 'store("cancelledCommit", true);' }, 'cancelled-store-commit');
+    assert.equal(stopped.isError, true);
+    assert.match(JSON.stringify(stopped.content), /Codemode store owner has been cancelled/);
+    const entries = session.sessionManager.getEntries();
+    assert(!entries.some(e => e.customType === 'codemode-store' && e.data.set.cancelledCommit));
+    assert(entries.some(e => e.customType === 'fixture-note' && e.data.survived));
+  } finally { workerChannel.unsubscribe(stopBeforeCommit); }
 
   // Exercise the real native root with mid-flight steer, advancing its common
   // runtime clock/timer deterministically. Worker startup is still a real barrier.
@@ -302,13 +353,16 @@ try {
     assert.deepEqual(explicit.result.nestedCalls.calls.map(c => c.id), [rootId + '/1', rootId + '/1/1', rootId + '/1/2']);
     assert(explicit.result.nestedCalls.complete);
     const nestedUsage = { input: 9, output: 6, cacheRead: 12, cacheWrite: 18, cacheWrite1h: 3, reasoning: 3, totalTokens: 45,
-      cost: { input: 0.09375, output: 0.1875, cacheRead: 0.375, cacheWrite: 0.75, total: 1.40625 } };
+      cost: { input: 0.09375, output: 0.1875, cacheRead: 0.375, cacheWrite: 0.75, total: 1.40625, totalFromProvider: false } };
     assert.deepEqual(explicit.nestedUsage, nestedUsage, 'late nested delta excludes already-charged root usage');
     assert.deepEqual(explicit.result.usage, key === 'child' ? nestedUsage : {
       input: 12, output: 8, cacheRead: 16, cacheWrite: 24, cacheWrite1h: 4, reasoning: 4, totalTokens: 60,
-      cost: { input: 0.125, output: 0.25, cacheRead: 0.5, cacheWrite: 1, total: 1.875 },
+      cost: { input: 0.125, output: 0.25, cacheRead: 0.5, cacheWrite: 1, total: 1.875, totalFromProvider: false },
     }, 'full result includes root-own usage without mutating the nested delta');
     assert.equal(session.getSessionStats().tokens.input, before + (key === 'child' ? 9 : 12));
+    const note = `meantime:${explicit.id}:${rootId}`;
+    assert.deepEqual(usageEvents.filter(e => e.note === note || e.note === note + ':scope').map(e => [e.note, e.usage.input]),
+      [...(key === 'child' ? [] : [[note, 3]]), [note + ':scope', 9]], 'root and late delta each publish only their own charge');
     const retrieved = await prompt('meantime', { action: 'wait', ids: [childId], timeout: 0 }, 'safe-wait-' + key);
     assert.equal(retrieved.usage, undefined);
     if (key !== 'child') {
@@ -348,20 +402,25 @@ try {
   await bounded(session.reload(), 'reload with automatic detach on'); bindStream();
 
   // Only this scenario overlaps workers: A/B must both enter their held child
-  // before the third call tests native fail-fast admission (no queue or retry).
+  // before the third script queues and detaches without starting a worker.
   for (const key of ['A', 'B']) {
     gate(key);
     const held = await prompt('codemode', { code: `await tools.hold({key:"${key}"}); store("${key}", true); return 42;` }, 'capacity-' + key, { overlap: key === 'B' });
     assert.equal(held.isError, false);
     await bounded(starts.get(key).promise, 'capacity-' + key + ' child started');
   }
-  assert.equal(workerExits.size, 2, 'both native threads observed before testing fail-fast admission');
+  assert.equal(workerExits.size, 2, 'both native threads observed before queuing a third script');
   const third = await prompt('codemode', { code: 'return 6*7;' }, 'capacity-third', { overlap: true });
-  assert.equal(third.isError, true); assert.match(JSON.stringify(third.content), /worker limit reached \(2/);
+  assert.equal(third.isError, false);
+  const queuedId = taskId(third);
+  assert.match(queuedId, /^mt_/);
+  assert.equal(workerExits.size, 2);
   const list = await prompt('meantime', { action: 'list' }, 'capacity-list');
   const a = list.details.tasks.find(t => t.tool === 'codemode' && t.localRunning && t.id === taskId(session.messages.find(m => m.toolCallId === 'capacity-A' && m.role === 'toolResult')));
   const cancelled = await prompt('meantime', { action: 'cancel', ids: [a.id ]}, 'capacity-cancel');
   assert.equal(cancelled.details.task.state, 'failed'); assert.equal(signals.get('A').aborted, true);
+  await bounded(control({ action: 'wait', ids: [queuedId], timeout: 5 }), 'queued script takes released slot');
+  assert.match(scriptResult(completions().find(c => c.id === queuedId)), /42/);
   gates.get('B').resolve();
   const bId = taskId(session.messages.find(m => m.toolCallId === 'capacity-B' && m.role === 'toolResult'));
   await bounded(control({ action: 'wait', ids: [bId], timeout: 10 }), 'capacity-B completed');
@@ -380,7 +439,9 @@ try {
   assert.equal(signals.get('late').aborted, true); assert.equal(treeFinished, false, 'tree waits actual nested pipeline drain');
   assert(!completions().some(c => c.id === taskId(late) && c.lateScope));
   gates.get('late').resolve(); await bounded(tree, 'tree drain');
-  assert(!session.sessionManager.getEntries().some(e => e.customType === 'codemode-store' && e.data.set.wrongBranch));
+  const stores = session.sessionManager.getEntries().filter(e => e.customType === 'codemode-store');
+  assert(!stores.some(e => e.data.set.wrongBranch));
+  assert(stores.some(e => e.data.set.childOwnWrite), 'a cancelled script does not own descendant custom writes');
   assert.equal(session._nestedToolCalls.scopes.size, 0);
 
   gate('reload');
@@ -402,7 +463,10 @@ try {
   const jsonl = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const linked = jsonl.find(e => e.customType === 'meantime-index' && e.data.change.completion?.id === id).data.change.completion;
   assert.deepEqual(linked, JSON.parse(JSON.stringify(completion)));
-  assert.equal(jsonl.filter(e => e.type === 'usage' && e.note?.includes(':' + id + ':')).length, 1);
+  const diskUsage = jsonl.filter(e => e.type === 'usage');
+  assert.deepEqual(diskUsage, JSON.parse(JSON.stringify(usageEvents)), 'each durable usage entry was emitted once');
+  assert.equal(new Set(diskUsage.map(e => e.note)).size, diskUsage.length);
+  assert.deepEqual(diskUsage.filter(e => e.note === `meantime:${id}:continuation`).map(e => e.usage.input), [6]);
   assert.equal(jsonl.find(e => e.message?.toolCallId === 'continuation' && e.message.role === 'toolResult').message.nestedCalls, undefined, 'append-only handle was not retroactively patched');
   const reopened = sdk.SessionManager.open(file);
   const reopenedUsage = reopened.getEntries().reduce((n, e) => n + (e.type === 'usage' ? e.usage.input : e.type === 'message' && e.message.role === 'toolResult' ? e.message.usage?.input ?? 0 : 0), 0);
@@ -420,9 +484,10 @@ try {
   assert.deepEqual(recovered.details.nestedCalls, JSON.parse(JSON.stringify(completion.result.nestedCalls)));
   assert.equal(recovered.details.usage.input, 6);
   assert.equal(session.getSessionStats().tokens.input, reopenedUsage, 'reopened retrieval does not recharge');
+  assert.deepEqual(reopened.getEntries().filter(e => e.type === 'usage'), diskUsage);
   assert.deepEqual(errors, []);
   console.log('NATIVE_CODEMODE_PASS', JSON.stringify({ sessionFile: file, linkedCompletion: id, usageInput: reopenedUsage,
-    verified: ['in-place builtin/zero replacement warnings/metadata and restoration', 'normal continuation/local/finally/post-hook values', 'nested IDs/events/records', 'independent child yes with timer off', 'late grandchildren/scope delta accounting', 'BigInt/cycle preflight/JSONL parent integrity', 'wait interruption', '3s inherited user steer/repeated steer/native continuation', 'native two-worker capacity/direct controls/only mode', 'cancel/tree drain/reload including finished roots', 'JSONL/reopened usage/repeated waits'] }));
+    verified: ['in-place builtin/zero replacement warnings/metadata and restoration', 'normal continuation/local/finally/post-hook values', 'nested IDs/events/records', 'independent child yes with timer off', 'late grandchildren/scope delta accounting', 'BigInt/cycle preflight/JSONL parent integrity', 'wait interruption', '3s inherited user steer/repeated steer/native continuation', 'pending namespace/native worker queue/direct controls/only mode', 'cancel/tree drain/reload including finished roots', 'store commit cancellation and write isolation, SDK models:false after reload', 'usage events/JSONL/reopen/repeated waits'] }));
 } finally {
   for (const pending of gates.values()) pending.resolve();
   try {
@@ -431,5 +496,5 @@ try {
     await workersExited('final native worker exits');
   } finally { workerChannel.unsubscribe(observeWorker); }
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-  // Evidence JSONL deliberately remains in /tmp; no user session/config was used.
+  // Evidence JSONL remains in the temporary fixture directory, not in a user session.
 }

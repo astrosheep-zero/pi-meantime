@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import type { BeforeAgentStartEvent, ExtensionContext, SessionBeforeCompactEvent, SessionBeforeCompactResult, ToolCallEvent } from '@earendil-works/pi-coding-agent';
+import type { BeforeAgentStartEvent, ExtensionAPI, ExtensionContext, SessionBeforeCompactEvent, SessionBeforeCompactResult, ToolCallEvent } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { runToolCall } from '@earendil-works/pi-agent-core';
@@ -23,6 +23,7 @@ interface Hooks {
   beforeBind?(session: Awaited<ReturnType<typeof createAgentSession>>['session']): void;
   calls?(number: number): ToolCall[] | undefined;
   toolCall?(event: ToolCallEvent): void;
+  afterInstall?(pi: ExtensionAPI): void;
 }
 
 // Stock SDK and scripted provider; no queue methods, external models or user resources.
@@ -100,6 +101,7 @@ async function fixture(workCount = 1, hooks: Hooks = {}) {
       plugin = install(pi, { config: validateConfig({ autoDetachMs: 0, explicitDetachMs: 0, maxRunning: 32, maxRetained: 1, notifyDebounceMs: 5000 }) });
       pi.on('session_before_compact', event => hooks.beforeCompact?.(event));
       pi.on('before_agent_start', event => hooks.beforeStart?.(event));
+      hooks.afterInstall?.(pi);
     }],
   });
   let modelRuntime: Awaited<ReturnType<typeof ModelRuntime.create>>;
@@ -285,6 +287,23 @@ test('SDK: compaction ending resumes an ordinary idle pending completion', { tim
   } finally { await h.close(); }
 });
 
+test('SDK: tree veto resumes a busy outbox without another input', { timeout: 15_000 }, async t => {
+  const h = await fixture(1, { afterInstall: pi => { pi.on('session_before_tree', async () => {
+    h.release.resolve(); await h.completed.promise;
+    t.mock.timers.tick(5000); await nextTurn();
+    assert.equal(h.sends.length, 0);
+    return { cancel: true };
+  }); } });
+  try {
+    await h.session.prompt('start'); t.mock.timers.enable({ apis: ['setTimeout'] });
+    const target = h.session.sessionManager.getEntries().find(e => e.type === 'message' && e.message.role === 'user')!;
+    assert.equal((await h.session.navigateTree(target.id)).cancelled, true);
+    await nextTurn(); await h.session.waitForIdle(); await nextTurn();
+    assert.deepEqual(h.sends.map(send => send.trigger), [true]);
+    h.assertConsumedOnce();
+  } finally { await h.close(); }
+});
+
 for (const stop of [false, true]) test(`SDK: real idle preparation rejection ${stop ? 'after Stop' : 'without Stop'} retries append-only`, { timeout: 15_000 }, async t => {
   const entered = deferred<void>(), leave = deferred<void>(); let preparations = 0;
   const h = await fixture(1, { async beforeStart(event) {
@@ -376,6 +395,54 @@ for (const stop of [false, true]) test(`SDK: ${stop ? 'Stop' : 'cleanup'} cancel
     assert.equal(attempts, before, 'retired or stopped retry cannot fire');
     assert.equal(h.requests.length, stop ? 3 : 2);
   } finally { interrupted.resolve(); await h.close(); }
+});
+
+test('SDK: message_end before a failed append does not confirm delivery; retry is append-only', { timeout: 15_000 }, async t => {
+  const h = await fixture();
+  const failed = deferred<void>();
+  const unsubscribe = h.session.subscribe(event => {
+    if (event.type === 'message_end' && event.message.role === 'custom' && event.message.customType === 'meantime-completion') {
+      unsubscribe(); failed.resolve();
+      throw new Error('subscriber failed before Pi could append the message');
+    }
+  });
+  try {
+    await h.session.prompt('start'); t.mock.timers.enable({ apis: ['setTimeout'] });
+    h.release.resolve(); await h.completed.promise; t.mock.timers.tick(5000);
+    await failed.promise; await h.session.waitForIdle(); await nextTurn();
+    assert.equal(h.tasks()[0]?.notification, 'pending');
+    assert.equal(h.session.sessionManager.getEntries().some(e => e.type === 'custom_message' && e.customType === 'meantime-completion'), false);
+    t.mock.timers.tick(250); await nextTurn();
+    assert.deepEqual(h.sends.map(send => send.trigger), [true, false]);
+    h.assertConsumedOnce();
+    await h.restart(); await h.session.prompt('reopen'); await nextTurn();
+    h.assertConsumedOnce();
+  } finally { unsubscribe(); await h.close(); }
+});
+
+test('SDK: failed boundary append releases a staged batch for retry', { timeout: 15_000 }, async t => {
+  const h = await fixture(1, { async request(number) {
+    if (number === 2) { h.release.resolve(); await h.completed.promise; }
+  } });
+  let appendFailed = false;
+  const manager = h.session.sessionManager;
+  const append = manager.appendCustomMessageEntry.bind(manager);
+  t.mock.method(manager, 'appendCustomMessageEntry', (...args: Parameters<typeof append>) => {
+    if (args[0] === 'meantime-completion' && !appendFailed) {
+      appendFailed = true;
+      throw new Error('completion append failed');
+    }
+    return append(...args);
+  });
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await h.session.prompt('start'); await nextTurn();
+    assert.equal(appendFailed, true);
+    assert.equal(h.tasks()[0]?.notification, 'pending');
+    t.mock.timers.tick(250); await nextTurn();
+    assert.deepEqual(h.sends.map(send => send.trigger), [false, false]);
+    h.assertConsumedOnce();
+  } finally { await h.close(); }
 });
 
 test('SDK: consumed notification stays delivered after a late Promise rejection; later idle work still wakes', { timeout: 15_000 }, async t => {

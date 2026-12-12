@@ -25,6 +25,7 @@ async function sdk(managed: boolean, maxRunning = 8) {
   const trace: Array<{ kind: string; id: string; name?: string; parent?: string }> = [];
   const repairs: unknown[] = [], inputs = new Map<string, unknown>(), signals = new Map<string, AbortSignal | undefined>();
   const gates = new Map<string, ReturnType<typeof deferred<void>>>();
+  const approvals = new Map<string, ReturnType<typeof deferred<void>>>();
   const notices: unknown[] = [], errors: unknown[] = [];
   let owner!: ExtensionAPI, plugin: ReturnType<typeof install> | undefined;
   let session: Awaited<ReturnType<typeof createAgentSession>>['session'];
@@ -35,8 +36,8 @@ async function sdk(managed: boolean, maxRunning = 8) {
     outputSchema: { type: 'object' }, prepareLoadout: () => ({}),
     prepareArguments(raw: unknown) {
       repairs.push(raw);
+      if (typeof raw !== 'string') assert.equal('__meantime__' in (raw as object), false);
       const args = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      assert.equal('__meantime__' in args, false);
       return { ...args, n: Number(args.n) + 1 };
     },
     async execute(id: string, args: Record<string, unknown>, signal: AbortSignal | undefined, update: ((v: unknown) => void) | undefined, ctx: any) {
@@ -125,9 +126,11 @@ async function sdk(managed: boolean, maxRunning = 8) {
     }] : []), (pi: ExtensionAPI) => {
       // Registered AFTER meantime: admission must wait for this whole chain,
       // including late denial and mutations forbidden by the original schema.
-      pi.on('tool_call', event => {
+      pi.on('tool_call', async event => {
         if (event.toolName !== 'victim') return;
         trace.push({ kind: 'last-pre', id: event.toolCallId });
+        const approval = approvals.get(event.toolCallId);
+        if (approval) await approval.promise;
         event.input.afterValidation = true;
         if (event.input.mode === 'late-blocked') return { block: true, reason: 'late native denial' };
       });
@@ -167,9 +170,22 @@ async function sdk(managed: boolean, maxRunning = 8) {
     const task = tasks().find(t => t.id === taskIds.get(id));
     return { task, outcome: await call('meantime', { action: 'wait', ids: [task.id], timeout: 0 }) };
   }
-  return { session, loader, owner, plugin, definition, root, trace, repairs, signals, gates, notices, errors, call, tasks, retained,
+  return { session, loader, owner, plugin, definition, root, trace, repairs, signals, gates, approvals, notices, errors, call, tasks, retained,
     async close() { await plugin?.dispose(); session.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
+
+test('real SDK: native repair cannot introduce the transport key after stripping', async () => {
+  const h = await sdk(true);
+  try {
+    const raw = JSON.stringify({ n: '2', mode: 'normal', __meantime__: 'background' });
+    const denied = await h.call('victim', raw, 'repaired-control');
+    assert.equal(denied.isError, true);
+    assert.deepEqual(h.repairs, [raw]);
+    assert.equal(count(h, 'pre', 'repaired-control'), 0, 'rejected before the permission chain');
+    assert.equal(count(h, 'execute', 'repaired-control'), 0);
+    assert.deepEqual(h.tasks(), []);
+  } finally { await h.close(); }
+});
 
 test('real SDK: closed root alternatives validate before foreground/background admission', async () => {
   const h = await sdk(true);
@@ -637,6 +653,58 @@ test('real SDK: same-owner replacement, hidden/restored spread, metadata and own
     assert.equal(current.execute, foreign, 'dispose restores only properties still owned by plugin');
     assert.deepEqual(current.parameters, replacementSchema);
   } finally { await h.close(); }
+});
+
+test('real SDK: same-name re-registration preserves approved dispatch, not revoked or retired dispatch', async () => {
+  const h = await sdk(true);
+  const producer = deferred<void>();
+  let replacements = 0;
+  const replacement = { ...h.definition, async execute() {
+    replacements++;
+    return { content: [], details: undefined };
+  } };
+  const approving = async (id: string, mode = 'normal') => {
+    const gate = deferred<void>(); h.approvals.set(id, gate);
+    const outcome = h.call('victim', { n: '2', mode, __meantime__: 'background' }, id, undefined, false);
+    await until(() => count(h, 'last-pre', id) === 1);
+    assert.equal(count(h, 'execute', id), 0);
+    return { allow: () => gate.resolve(), outcome };
+  };
+  try {
+    h.gates.set('replace', producer);
+    const approved = await approving('replace');
+    const denied = await approving('deny', 'late-blocked');
+    h.owner.registerTool(replacement);
+    denied.allow();
+    assert.match(JSON.stringify((await denied.outcome).result), /late native denial/);
+    approved.allow();
+    await until(() => h.tasks().some(task => task.delivery === 'background'));
+    assert.equal((await approved.outcome).isError, false);
+    assert.equal(count(h, 'post', 'replace'), 0, 'the handle does not enter the result hook');
+    producer.resolve();
+    assert.match(JSON.stringify((await h.retained('replace')).outcome), /FINAL REDACTED/);
+    for (const kind of ['pre', 'last-pre', 'execute', 'post']) assert.equal(count(h, kind, 'replace'), 1);
+    assert.equal(count(h, 'execute', 'deny'), 0);
+
+    const withdrawn = await approving('withdraw');
+    h.owner.registerTool({ ...replacement, exposure: 'hidden' });
+    h.owner.registerTool(replacement);
+    withdrawn.allow();
+    assert.equal((await withdrawn.outcome).isError, true);
+    assert.equal(replacements, 0, 'restoring the name does not revive withdrawn approval');
+
+    const retired = await approving('retire');
+    await h.session.reload();
+    retired.allow();
+    assert.equal((await retired.outcome).isError, true);
+    assert.equal(count(h, 'post', 'retire'), 0, 'old result does not reach successor hooks');
+    assert.equal(replacements, 0, 'no approval may execute the replacement');
+    assert.deepEqual(h.errors, []);
+  } finally {
+    producer.resolve();
+    for (const approval of h.approvals.values()) approval.resolve();
+    await h.close();
+  }
 });
 
 test('real SDK: weak result fence isolates overlapping reused object IDs; unmanaged primitive/array inputs pass through', async () => {

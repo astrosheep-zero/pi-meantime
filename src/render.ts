@@ -1,5 +1,4 @@
 import { Box, Text, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import { keyHint } from '@earendil-works/pi-coding-agent';
 import type { Theme, ThemeColor } from '@earendil-works/pi-coding-agent';
 import { isRecord } from './schema.ts';
 
@@ -11,7 +10,7 @@ export interface TaskDisplay {
 }
 export type RenderTheme = Pick<Theme, 'fg' | 'bg' | 'bold'>;
 interface ResultLike { content: { type: string; text?: string }[] }
-interface RenderOptions { expanded?: boolean; isPartial?: boolean; outputPad?: number }
+interface RenderOptions { expanded?: boolean; isPartial?: boolean }
 interface WaitDisplay { waitOutcome?: unknown; waitedMs?: unknown; timeoutMs?: unknown; waitStartedAt?: unknown }
 const GLYPHS: Record<string, [glyph: string, color: ThemeColor]> = {
   running: ['●', 'warning'], waiting: ['●', 'warning'], queued: ['●', 'warning'], started: ['●', 'warning'], cancel_requested: ['●', 'warning'],
@@ -204,6 +203,9 @@ export function listHeading(tasks: TaskDisplay[], theme: RenderTheme): string {
   return `${theme.bold('meantime')} list${counts.length ? ` ${counts.join(theme.fg('dim', ' · '))}` : ''}`;
 }
 
+/** Configured key labels for the panel footers; literals stay accepted even when remapped. */
+export interface KeyHints { up: string; down: string; pageUp: string; pageDown: string; confirm: string }
+const DEFAULT_KEY_HINTS: KeyHints = { up: '↑', down: '↓', pageUp: 'PgUp', pageDown: 'PgDn', confirm: 'Enter' };
 export interface PanelView {
   tasks: readonly TaskDisplay[];
   selectedId?: string;
@@ -215,6 +217,7 @@ export interface PanelView {
   /** Selected task's recent output for the preview pane. */
   output: string;
   feedback?: { text: string; isError?: boolean };
+  keyHints?: KeyHints;
 }
 export interface LogView {
   task: TaskDisplay;
@@ -224,6 +227,7 @@ export interface LogView {
   top?: number;
   pageSize: number;
   feedback?: { text: string; isError?: boolean };
+  keyHints?: KeyHints;
 }
 /** Panel heading: what is live and what went wrong come first, in words. */
 function panelSummary(view: PanelView, theme: RenderTheme): string {
@@ -280,7 +284,8 @@ export function renderTaskPanel(view: PanelView, theme: RenderTheme, width: numb
   }
   lines.push(divider);
   if (view.feedback) lines.push(theme.fg(view.feedback.isError ? 'error' : 'accent', view.feedback.text));
-  lines.push(theme.fg('dim', !selected ? 'q close' : `↑/↓ select · Enter full log${active(selected) ? ' · c cancel' : ''} · q close`));
+  const hints = view.keyHints ?? DEFAULT_KEY_HINTS;
+  lines.push(theme.fg('dim', !selected ? 'q close' : `${hints.up}/${hints.down} select · ${hints.confirm} full log${active(selected) ? ' · c cancel' : ''} · q close`));
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 /** Full output wrapped to the log view's text width; blank lines kept. */
@@ -298,7 +303,8 @@ export function renderLogView(view: LogView, theme: RenderTheme, width: number, 
   const lines = [panelRow(view.task, theme, width, now), theme.fg('dim', fit(footer(view.task, now), width)), divider,
     ...shown.map(line => theme.fg('toolOutput', `  ${line}`)), divider];
   if (view.feedback) lines.push(theme.fg(view.feedback.isError ? 'error' : 'accent', view.feedback.text));
-  lines.push(theme.fg('dim', `${position} · ↑/↓ PgUp/PgDn g/G scroll${active(view.task) ? ' · c cancel' : ''} · Esc back · q close`));
+  const hints = view.keyHints ?? DEFAULT_KEY_HINTS;
+  lines.push(theme.fg('dim', `${position} · ${hints.up}/${hints.down} ${hints.pageUp}/${hints.pageDown} g/G scroll${active(view.task) ? ' · c cancel' : ''} · Esc back · q close`));
   return lines.flatMap(line => wrapTextWithAnsi(line, width));
 }
 /**

@@ -1,4 +1,4 @@
-/** Real pinned Pi 1.3.0 hook/permission regression. No provider or credentials.
+/** Real pinned Pi hook/permission regression. No provider or credentials.
  * Run: node --experimental-strip-types scripts/sdk-cancel-permissions.mjs
  * Optional: --evidence=./evidence/sdk-cancel-permissions
  * Uses only public SDK entrypoints, extension APIs and UI bindings. The UI
@@ -17,7 +17,7 @@ import { validateConfig } from '../src/config.ts';
 import { TaskRuntime } from '../src/runtime.ts';
 
 const sdkVersion = sdk.VERSION;
-assert.equal(sdkVersion, '1.3.0', 'Run against the exact SDK under review');
+assert.equal(sdkVersion, JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).devDependencies['@earendil-works/pi-coding-agent'], 'Run against the exact SDK under review');
 const evidenceArg = process.argv.find(arg => arg.startsWith('--evidence='));
 const evidenceDir = evidenceArg ? resolve(evidenceArg.slice('--evidence='.length)) : undefined;
 const root = mkdtempSync(join(tmpdir(), 'pi-bg-sdk-hooks-'));
@@ -103,7 +103,7 @@ try {
             : await ctx.executeTool(original, { rawError: false, tag, __meantime__: 'background' });
           return { ...outcome.result, isError: outcome.isError };
         } });
-      if (managed) extension = install(pi, { config: validateConfig({ autoDetachMs: 15,
+      if (managed) extension = install(pi, { config: validateConfig({ autoDetachMs: 15, explicitDetachMs: 0,
         include: ['sdk_fixture_*', 'mcp__sdk_permissions__*'], shutdownGraceMs: 100, maxRunning: 1 }) });
       pi.on('tool_result', event => {
         events.push({ type: event.type, name: event.toolName, id: event.toolCallId,

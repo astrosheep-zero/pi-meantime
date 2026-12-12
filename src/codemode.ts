@@ -1,21 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { createCodemodeExtension, ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { HostSession } from './host.ts';
-import type { Outcome, Result, ScopeResult, Tool, Update } from './protocol.ts';
-
-const storeOwner = new AsyncLocalStorage<() => void>();
-
-/** Capture the public factory's executor with guarded store writes; register nothing. */
-export function captureCodemodeExecute(pi: ExtensionAPI, factory: typeof createCodemodeExtension): Tool['execute'] {
-  let execute!: Tool['execute'];
-  factory()({ ...pi,
-    appendEntry(type, data) { storeOwner.getStore()?.(); pi.appendEntry(type, data); },
-    on() { return () => {}; },
-    registerTool(native) { execute = native.execute; },
-  });
-  return execute;
-}
-export function withStoreOwner<T>(check: () => void, execute: () => T): T { return storeOwner.run(check, execute); }
+import type { Outcome, Result, ScopeResult, Update } from './protocol.ts';
 
 type Usage = NonNullable<Result['usage']>;
 interface Scope {
@@ -47,15 +32,15 @@ export function override<T extends object, K extends keyof T>(target: T, key: K,
   };
 }
 
-/** Pi 1.3 instance bridge. Retain native scopes/recorder/counters, not a second runner.
+/** Pi 1.10 instance bridge. Retain native scopes/recorder/counters, not a second runner.
  * Script observation finishes independently; its late scope has its own drain promise.
  * Native nested execute.finally deletes a child's scope even if its observer detached:
  * protect that exact producer's delete too, so its later grandchildren keep their IDs.
  */
 export function codemodeScopes(host: HostSession) {
   const session = host as unknown as NestedSession;
-  if (typeof session._executeNestedToolCall !== 'function' || !host.sessionManager?.appendUsage) {
-    throw new Error('pi-meantime requires the Pi 1.3 nested-scope and usage bridge');
+  if (typeof session._executeNestedToolCall !== 'function') {
+    throw new Error('pi-meantime requires the Pi nested-scope bridge');
   }
   const roots = new Map<string, Root>();
   const held = new Set<string>();
@@ -126,11 +111,23 @@ export function codemodeScopes(host: HostSession) {
     }
     return pending;
   };
+  // The real factory's pi.appendEntry delegates here. Only the script's own
+  // store commit is fenced; descendant tools and other custom types are not.
+  const storeOwner = new AsyncLocalStorage<() => void>();
+  const runtime = host.resourceLoader.getExtensions().runtime;
+  const appendEntry = runtime.appendEntry;
+  if (typeof appendEntry !== 'function') throw new Error('Unsupported Pi CodeMode store delegate');
   try {
     patchRunner();
     restore.push(override(session, '_executeNestedToolCall', executeHook));
+    restore.push(override(runtime, 'appendEntry', (type, data) => {
+      if (type === 'codemode-store') storeOwner.getStore()?.();
+      storeOwner.exit(() => appendEntry.call(runtime, type, data));
+    }));
   } catch (error) { for (const unpatch of restore.reverse()) unpatch(); throw error; }
   return {
+    withStoreOwner<T>(check: () => void, execute: () => T): T { return storeOwner.run(check, execute); },
+    outsideStore<T>(execute: () => T): T { return storeOwner.exit(execute); },
     rootId(id: string) { return rootFor(id)?.id; },
     begin(id: string, native: boolean) {
       let root = native ? undefined : rootFor(id);

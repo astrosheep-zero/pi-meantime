@@ -6,7 +6,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as sdk from '@earendil-works/pi-coding-agent';
-import { captureCodemodeExecute } from '../src/codemode.ts';
 import { install } from '../src/extension.ts';
 import { validateConfig } from '../src/config.ts';
 
@@ -30,16 +29,24 @@ test('native CodeMode: continuation, descendants, accounting, capacity and lifec
 });
 
 test('CodeMode adoption respects disabled, excluded and externally replaced tools', async t => {
-  for (const mode of ['disabled', 'excluded', 'external']) await t.test(mode, async () => {
+  for (const mode of ['enabled', 'disabled', 'excluded', 'external']) await t.test(mode, async () => {
     const root = mkdtempSync(join(tmpdir(), 'meantime-codemode-registration-'));
-    const settings = sdk.SettingsManager.inMemory({ defaultTools: ['codemode', 'meantime'],
+    let codemodeApi: sdk.ExtensionAPI | undefined, loadouts = 0;
+    const settings = sdk.SettingsManager.inMemory({ defaultTools: ['codemode', 'meantime', 'loadout_probe'],
       extensions: mode === 'disabled' ? ['-builtin:codemode'] : [], cacheWarming: 'off' });
     const loader = new sdk.DefaultResourceLoader({ cwd: root, agentDir: root, settingsManager: settings,
       noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
       extensionFactories: [
-        { name: 'codemode', builtin: true, replaceable: true, factory: sdk.createCodemodeExtension() },
-        pi => { install(pi, { config: validateConfig({ exclude: mode === 'excluded' ? ['codemode'] : [] }),
-          codemodeExecute: captureCodemodeExecute(pi, sdk.createCodemodeExtension) }); },
+        { name: 'codemode', builtin: true, replaceable: true, factory(pi) {
+          codemodeApi = pi; sdk.createCodemodeExtension()(pi);
+        } },
+        pi => {
+          pi.registerTool({ name: 'loadout_probe', label: 'Probe', description: 'Observe native loadout rebuilds', exposure: 'model-only',
+            parameters: { type: 'object' } as sdk.ToolDefinition['parameters'],
+            prepareLoadout() { loadouts++; return undefined; },
+            async execute() { return { content: [], details: undefined }; } });
+          install(pi, { config: validateConfig({ exclude: mode === 'excluded' ? ['codemode'] : [] }) });
+        },
         ...(mode === 'external' ? [sdk.createCodemodeExtension()] : []),
       ] });
     let session: sdk.AgentSession | undefined;
@@ -52,12 +59,22 @@ test('CodeMode adoption respects disabled, excluded and externally replaced tool
       ({ session } = await sdk.createAgentSession({ cwd: root, agentDir: root, resourceLoader: loader,
         settingsManager: settings, modelRuntime, sessionManager: sdk.SessionManager.inMemory(root) }));
       const original = session.getToolDefinition('codemode');
+      const originalExecute = original?.execute;
       const descriptors = original && Object.getOwnPropertyDescriptors(original);
       const errors: unknown[] = [];
       await session.bindExtensions({ mode: 'rpc', onError: error => errors.push(error) });
       assert.deepEqual(errors, []);
       assert.equal(session.getToolDefinition('codemode'), original);
-      assert.deepEqual(original && Object.getOwnPropertyDescriptors(original), descriptors, 'unmanaged definition remains untouched');
+      if (mode === 'enabled') {
+        assert.ok(original && originalExecute);
+        assert.notEqual(original.execute, originalExecute);
+        const replacement = { ...original, execute: originalExecute };
+        const before = loadouts;
+        codemodeApi!.registerTool(replacement);
+        assert.equal(session.getToolDefinition('codemode'), replacement);
+        assert.notEqual(replacement.execute, originalExecute);
+        assert.equal(loadouts - before, 1, 'execute-only adoption does not rebuild copied metadata');
+      } else assert.deepEqual(original && Object.getOwnPropertyDescriptors(original), descriptors, 'unmanaged definition remains untouched');
       assert.deepEqual(loader.getExtensions().warnings ?? [], warnings, 'no warning suppression or new replacement');
       assert.equal(loader.getExtensions().extensions.filter(e => e.tools.has('codemode')).length, mode === 'disabled' ? 0 : 1);
       assert.equal(session.getToolDefinition('meantime')?.exposure, 'model-only');
@@ -66,23 +83,4 @@ test('CodeMode adoption respects disabled, excluded and externally replaced tool
       session?.dispose(); rmSync(root, { recursive: true, force: true });
     }
   });
-});
-
-test('captureCodemodeExecute captures execute without forwarding event subscriptions', () => {
-  const registeredEvents: string[] = [];
-  const fakePi = {
-    appendEntry() {},
-    on(event: string) { registeredEvents.push(event); return () => {}; },
-    registerTool() {},
-  } as unknown as sdk.ExtensionAPI;
-  const fakeFactory: typeof sdk.createCodemodeExtension = () => pi => {
-    pi.on('before_agent_start', () => undefined);
-    pi.registerTool({
-      name: 'codemode', label: 'codemode', description: '', parameters: {} as never,
-      async execute() { return { content: [], details: undefined }; },
-    });
-  };
-  const execute = captureCodemodeExecute(fakePi, fakeFactory);
-  assert.equal(typeof execute, 'function');
-  assert.deepEqual(registeredEvents, []);
 });

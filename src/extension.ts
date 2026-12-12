@@ -1,9 +1,8 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { keyHint } from '@earendil-works/pi-coding-agent';
 import { Text, getCapabilities, getImageDimensions, imageFallback, stripTerminalSequences,
   matchesKey } from '@earendil-works/pi-tui';
 import type { Config } from './config.ts';
-import type { Context, EventHandler, EventMap, Json, PiHost, Result, Tool } from './protocol.ts';
+import type { Context, EventHandler, EventMap, Json, PiHost, Result } from './protocol.ts';
 import { override } from './codemode.ts';
 import { captureSession, manageTools } from './host.ts';
 import type { HostSession, ManagedCall } from './host.ts';
@@ -14,7 +13,7 @@ import { CompletionDelivery } from './notifications.ts';
 import type { Snapshot, View, TaskRecord, IndexChange } from './runtime.ts';
 import { truncateUtf8 } from './store.ts';
 
-export interface InstallOptions { config: Config; connect?: (pi: PiHost) => HostSession; codemodeExecute?: Tool['execute'] }
+export interface InstallOptions { config: Config; connect?: (pi: PiHost) => HostSession }
 const RESULT_SCHEMA = {
   type: 'object', properties: { task: { type: 'object' }, result: {}, tasks: { type: 'array', items: { type: 'object' } }, pending: { type: 'array', items: { type: 'object' } }, result_available: { type: 'boolean' },
     total: { type: 'integer' }, remainingCount: { type: 'integer' }, waitAll: { type: 'boolean' }, pendingCount: { type: 'integer' } },
@@ -187,11 +186,18 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
   async function taskPanel(ctx: Context): Promise<void> {
     const r = assertRuntime(ctx);
     closePanel?.();
-    await ctx.ui.custom<void>((tui, theme, _keys, done) => {
+    await ctx.ui.custom<void>((tui, theme, keys, done) => {
       const PAGE_SIZE = 8, PREVIEW_LINES = 6, LOG_PAGE = 20;
+      const labels: Record<string, string> = { up: '↑', down: '↓', pageUp: 'PgUp', pageDown: 'PgDn', enter: 'Enter' };
+      type Action = 'up' | 'down' | 'pageUp' | 'pageDown' | 'confirm';
+      const hint = (action: Action) => {
+        const key = keys.getKeys(`tui.select.${action}`)[0] ?? (action === 'confirm' ? 'enter' : action);
+        return labels[key] ?? key;
+      };
+      const hints = { up: hint('up'), down: hint('down'), pageUp: hint('pageUp'), pageDown: hint('pageDown'), confirm: hint('confirm') };
       let selected: string | undefined, scrollTop = 0, tasks: Snapshot[] = [];
       /** Open full-log view: its task, wrapped lines from the last render, and first shown line (undefined follows the tail). */
-      let log: { id: string; output: string; lines: string[]; top?: number } | undefined;
+      let log: { id: string; output: string; lines: string[]; width?: number; top?: number } | undefined;
       let armed: string | undefined;
       let feedback: { text: string; isError?: boolean } | undefined;
       let closed = false;
@@ -211,7 +217,10 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
         scrollTop = Math.max(0, Math.min(scrollTop, tasks.length - PAGE_SIZE));
         const open = log && tasks.find(task => task.id === log!.id);
         if (log && !open) log = undefined;
-        else if (log && open) log.output = fullOutput(open);
+        else if (log && open) {
+          const output = fullOutput(open);
+          if (log.output !== output) { log.output = output; log.width = undefined; }
+        }
       };
       const refresh = () => { tasks = r.list(); syncSelection(); tui.requestRender(); };
       const move = (delta: number) => {
@@ -255,38 +264,40 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       refreshPanel = refresh; closePanel = close;
       refresh();
       return {
+        /** Viewport keys follow the open log, not the transcript behind it (fullscreen consumes them first otherwise). */
+        get capturesViewportInput() { return log !== undefined; },
         render(width) {
           const task = log && tasks.find(item => item.id === log!.id);
           if (log && task) {
-            log.lines = wrapLog(log.output, width);
-            return renderLogView({ task, lines: log.lines, top: log.top, pageSize: LOG_PAGE, feedback }, theme, width);
+            if (log.width !== width) { log.lines = wrapLog(log.output, width); log.width = width; }
+            return renderLogView({ task, lines: log.lines, top: log.top, pageSize: LOG_PAGE, feedback, keyHints: hints }, theme, width);
           }
           const current = tasks.find(item => item.id === selected);
           return renderTaskPanel({
             tasks, selectedId: selected, scrollTop, pageSize: PAGE_SIZE, maxRunning: config.maxRunning,
-            previewLines: PREVIEW_LINES, output: current ? liveOutput(current) : '', feedback,
+            previewLines: PREVIEW_LINES, output: current ? liveOutput(current) : '', feedback, keyHints: hints,
           }, theme, width);
         },
         invalidate() {},
         handleInput(data) {
-          if (!matchesKey(data, 'c')) { armed = undefined; feedback = undefined; }
+          if (matchesKey(data, 'q') || matchesKey(data, 'ctrl+c')) { close(); return; }
           if (matchesKey(data, 'c')) { cancel(); return; }
-          if (log) {
-            if (matchesKey(data, 'q')) close();
-            else if (matchesKey(data, 'escape') || matchesKey(data, 'enter') || matchesKey(data, 'return')) { log = undefined; tui.requestRender(); }
-            else if (matchesKey(data, 'up') || matchesKey(data, 'k')) scroll(1);
-            else if (matchesKey(data, 'down') || matchesKey(data, 'j')) scroll(-1);
-            else if (matchesKey(data, 'pageUp')) scroll(LOG_PAGE);
-            else if (matchesKey(data, 'pageDown')) scroll(-LOG_PAGE);
-            else if (data === 'g') scroll(Infinity);
-            else if (data === 'G' || matchesKey(data, 'shift+g')) scroll(-Infinity);
+          armed = undefined; feedback = undefined;
+          const select = (action: Action | 'cancel') => keys.matches(data, `tui.select.${action}`)
+            || matchesKey(data, action === 'confirm' ? 'enter' : action === 'cancel' ? 'escape' : action);
+          const confirm = select('confirm') || matchesKey(data, 'return');
+          if (select('cancel') || (log && confirm)) {
+            if (!log) { close(); return; }
+            log = undefined; tui.requestRender();
+          } else if (select('up') || matchesKey(data, 'k')) log ? scroll(1) : move(-1);
+          else if (select('down') || matchesKey(data, 'j')) log ? scroll(-1) : move(1);
+          else if (log) {
+            if (select('pageUp')) scroll(LOG_PAGE);
+            else if (select('pageDown')) scroll(-LOG_PAGE);
+            else if (matchesKey(data, 'g')) scroll(Infinity);
+            else if (matchesKey(data, 'shift+g')) scroll(-Infinity);
             else tui.requestRender();
-            return;
-          }
-          if (matchesKey(data, 'q') || matchesKey(data, 'escape')) close();
-          else if (matchesKey(data, 'up') || matchesKey(data, 'k')) move(-1);
-          else if (matchesKey(data, 'down') || matchesKey(data, 'j')) move(1);
-          else if ((matchesKey(data, 'enter') || matchesKey(data, 'return')) && selected) {
+          } else if (confirm && selected) {
             const task = tasks.find(item => item.id === selected)!;
             log = { id: task.id, output: fullOutput(task), lines: [] };
             tui.requestRender();
@@ -302,9 +313,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     return runtime;
   }
   function controlFeedback(ctx: Context, message: string): void {
-    // Pi 1.3 info notifications reuse a mutable status closure on redraw. A
-    // keyed widget deliberately replaces only the latest feedback, never history
-    // or model messages, and does not take keyboard focus.
+    // Replace the latest control feedback without adding history or taking focus.
     ctx.ui.setWidget('bg-control', message.split('\n'));
   }
   function taskList(tasks: Snapshot[]): string {
@@ -368,7 +377,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
         const shown = renderOptions.expanded ? lines : lines.slice(0, 10);
         const remaining = lines.length - shown.length;
         const text = shown.map(line => theme.fg('toolOutput', line)).join('\n');
-        return new Text(text + (remaining ? `${theme.fg('muted', `\n... (${remaining} more lines,`)} ${keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}` : ''), 0, 0);
+        return new Text(text + (remaining ? `${theme.fg('muted', `\n... (${remaining} more lines,`)} ${context.keyHint('app.tools.expand', 'to expand')}${theme.fg('muted', ')')}` : ''), 0, 0);
       },
     };
   });
@@ -503,6 +512,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     currentCtx = ctx; currentOwner = owner(ctx); live = true;
     ctx.ui.setWidget('bg-control', undefined);
     const boundOwner = currentOwner;
+    const manager = ctx.sessionManager;
     const session = (options.connect ?? captureSession)(pi);
     currentSession = session; pendingCustomSteers = [];
     const sendCustomMessage = session.sendCustomMessage.bind(session);
@@ -510,7 +520,9 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     const records = new Map<string, TaskRecord>();
     // Jobs are real side effects shared by this session's branches. Forks copy
     // entries but have a new owner, so they never adopt the original jobs.
-    for (const entry of ctx.sessionManager.getEntries()) {
+    const entries = manager.getEntries();
+    let receiptCursor = entries.length;
+    for (const entry of entries) {
       if (entry.type !== 'custom' || entry.customType !== 'meantime-index' || !isRecord(entry.data) || entry.data.owner !== boundOwner) continue;
       const change = entry.data.change as IndexChange;
       if (change && 'task' in change) records.set(change.task.id, change.task);
@@ -543,16 +555,21 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
           && change.completion.toolCallId === change.completion.codemodeRootId ? change.completion : undefined;
         const usage = c?.lateScope ? c.nestedUsage : c?.result?.usage;
         if (c && usage) {
-          const manager = session.sessionManager!;
           const note = `meantime:${c.id}:${c.toolCallId}${c.lateScope ? ':scope' : ''}`;
           if (!manager.getEntries().some(entry => entry.type === 'usage' && entry.note === note)) {
-            manager.appendUsage('meantime', 'tools', 'codemode', usage, note);
+            pi.appendUsage({ kind: 'meantime', provider: 'tools', model: 'codemode', usage, note });
           }
         }
       },
     }, [...records.values()]);
     runtime = created;
-    const boundDelivery = new CompletionDelivery(created, session, () => currentCtx?.isIdle() ?? false, tasks => {
+    // Old entries (including copied branches) cannot acknowledge a new send.
+    const boundDelivery = new CompletionDelivery(created, session, () => ctx.isIdle(), () => {
+      const all = manager.getEntries();
+      const recent = all.slice(receiptCursor);
+      receiptCursor = all.length;
+      return recent;
+    }, tasks => {
       if (!live || runtime !== created || currentOwner !== boundOwner) throw new Error('Stale notification target');
       const entries = tasks.map(t => {
         const tail = outputTail(created.tasks.get(t.id)?.outputTail ?? '');
@@ -606,7 +623,7 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
       if (customSteer) steerArrived();
       return pending;
     });
-    host = manageTools(session, config, run, diagnostic, options.codemodeExecute);
+    host = manageTools(session, config, run, diagnostic);
     updateStatus();
   }
   async function stop(): Promise<void> {
@@ -642,9 +659,6 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     const staged = await delivery?.atBoundary();
     if (staged && event.outcome !== 'aborted' && event.outcome !== 'error') return { continue: true };
   });
-  for (const event of ['session_compact', 'session_compact_failed', 'session_tree'] as const) {
-    on(event, () => delivery?.hostReady());
-  }
   on('ui_prompt_start', () => runtime?.prompt(true));
   on('ui_prompt_end', () => runtime?.prompt(false));
   on('tool_execution_start', (event, ctx) => {
@@ -663,11 +677,6 @@ export function install(pi: PiHost, options: InstallOptions): { dispose(): Promi
     // Task UUID prevents a late event from an old session with a reused call ID
     // from publishing a new session's task. Redacted metadata fails closed.
     if (isRecord(task) && typeof task.id === 'string') runtime?.published(event.toolCallId, task.id);
-  });
-  on('input', event => {
-    if (config.detachOnSteer && event.streamingBehavior === 'steer') steerArrived();
-    // No abort, no consume/resubmit, no lost images or changed queue semantics.
-    return { action: 'continue' };
   });
   pi.registerShortcut('ctrl+shift+b', {
     description: 'Detach managed foreground calls without cancellation',

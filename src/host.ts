@@ -1,26 +1,28 @@
-import { AgentSession } from '@earendil-works/pi-coding-agent';
-import type { SessionManager } from '@earendil-works/pi-coding-agent';
-import { codemodeScopes, override, withStoreOwner } from './codemode.ts';
+import { AgentSession, wrapRegisteredTool } from '@earendil-works/pi-coding-agent';
+import type { ExtensionRunner, SourceInfo, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { codemodeScopes, override } from './codemode.ts';
 import { runToolCall } from '@earendil-works/pi-agent-core';
-import type { AfterToolCallContext, AfterToolCallResult, BeforeToolCallContext, BeforeToolCallResult } from '@earendil-works/pi-agent-core';
+import type { AgentTool, AfterToolCallContext, AfterToolCallResult, BeforeToolCallContext, BeforeToolCallResult } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.ts';
 import type { DeliveryHost } from './notifications.ts';
-import type { Mode, Outcome, PiHost, Result, ScopeResult, Tool, ToolContext, Update } from './protocol.ts';
-import { decorateSchema, isRecord, matches, splitControl } from './schema.ts';
+import type { Mode, Outcome, PiHost, Result, ScopeResult, Tool, ToolContext, ToolInfo, Update } from './protocol.ts';
+import { CONTROL, decorateSchema, isRecord, matches, splitControl } from './schema.ts';
 
-/** Pi 1.3 port. Native CodeMode additionally retains the session's nested scopes. */
+type Executable = Pick<AgentTool, 'name' | 'execute'>;
+/** Pi 1.10 port. Native CodeMode additionally retains the session's nested scopes. */
 export interface HostSession extends DeliveryHost {
   readonly isStreaming: boolean;
-  readonly sessionManager?: Pick<SessionManager, 'appendUsage' | 'getEntries'>;
   getAllTools: PiHost['getAllTools'];
   getToolDefinition(name: string): Tool | undefined;
   getSteeringMessages(): readonly string[];
   clearQueue?(): { steering: string[]; followUp: string[] };
-  readonly agent: { toolExecution?: 'parallel' | 'sequential' };
+  readonly agent: { toolExecution?: 'parallel' | 'sequential'; state?: { tools: readonly Executable[] } };
+  // Real Pi creates distinct executable registry and model loadout entries.
+  readonly _toolRegistry?: ReadonlyMap<string, Executable>;
   sendCustomMessage: AgentSession['sendCustomMessage'];
   readonly extensionRunner: object;
-  readonly resourceLoader: { getExtensions(): { runtime: { refreshTools(): void } } };
+  readonly resourceLoader: { getExtensions(): { runtime: { refreshTools(): void; appendEntry: PiHost['appendEntry'] } } };
   _beforeToolCall(context: BeforeToolCallContext, parentId?: string): Promise<BeforeToolCallResult | undefined>;
   _afterToolCall(context: AfterToolCallContext, parentId?: string): Promise<AfterToolCallResult | undefined>;
 }
@@ -32,8 +34,10 @@ export function captureSession(pi: PiHost, Session = AgentSession): HostSession 
     Session.prototype.getAllTools = intercept;
     pi.getAllTools(); // same-module, synchronous capture
   } finally { if (Session.prototype.getAllTools === intercept) Session.prototype.getAllTools = original; }
-  if (!captured) throw new Error('pi-meantime requires the Pi 1.3 current-session bridge');
-  return captured as unknown as HostSession;
+  if (!captured) throw new Error('pi-meantime requires the Pi 1.10 current-session bridge');
+  const session = captured as unknown as HostSession;
+  if (!(session._toolRegistry instanceof Map) || !Array.isArray(session.agent.state?.tools)) throw new Error('pi-meantime requires the Pi tool registry bridge');
+  return session;
 }
 export interface ManagedCall {
   name: string; id: string; args: Record<string, unknown>; mode: Mode;
@@ -44,8 +48,9 @@ export interface ManagedCall {
 }
 const FIELDS = ['parameters', 'prepareArguments', 'execute'] as const;
 type Field = typeof FIELDS[number];
-type Patch = Map<Field, { saved?: PropertyDescriptor; value: unknown }>;
-// Pi 1.3 after reads only id/name, args and result, not this valid carrier stub.
+type Fields = Map<Field, { saved?: PropertyDescriptor; value: unknown }>;
+interface Patch { fields: Fields; execute?: AgentTool['execute'] }
+// Pi 1.10 after reads only id/name, args and result, not this valid carrier stub.
 const CARRIER: AssistantMessage = { role: 'assistant', content: [], api: 'openai-completions', provider: 'meantime', model: 'carrier',
   stopReason: 'stop', timestamp: 0, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -70,11 +75,14 @@ function resultFence(session: HostSession): Fence {
   return fence;
 }
 
-export function manageTools(session: HostSession, config: Config, run: (call: ManagedCall) => Promise<Result>, diagnostic: (name: string, message: string) => void, codemodeExecute?: Tool['execute']) {
+export function manageTools(session: HostSession, config: Config, run: (call: ManagedCall) => Promise<Result>, diagnostic: (name: string, message: string) => void) {
   const runner = session.extensionRunner, loaderRuntime = session.resourceLoader.getExtensions().runtime;
   const refresh = loaderRuntime.refreshTools;
   const fence = resultFence(session), token = {}; fence.owner = token;
   const patches = new Map<Tool, Patch>();
+  // Replacements keep their name's admission lease. A withdrawal invalidates
+  // all previously prepared versions, even if the name is registered again.
+  const registrations = new Map<string, object>();
   let scopes: ReturnType<typeof codemodeScopes> | undefined;
   let codemode: Tool | undefined;
   let nativeShells = new Set<Tool>();
@@ -88,17 +96,21 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
   const eligible = (definition: Tool) => definition.name !== 'meantime' && definition.executionMode !== 'sequential' && definition.exposure !== 'hidden'
     && (isNativeShell(definition) || (matches(definition.name, config.include) && !matches(definition.name, config.exclude)))
     && (isNativeCodemode(definition) || ['direct', 'codemode', 'deferred'].includes(definition.exposure ?? 'direct'));
-  function restore(definition: Tool, patch: Patch): void {
-    for (const [key, { saved, value }] of patch) if (definition[key] === value) {
+  function restore(definition: Tool, patch: Patch): boolean {
+    let copied = false;
+    for (const [key, { saved, value }] of patch.fields) if (definition[key] === value) {
       if (saved) Object.defineProperty(definition, key, saved);
       else delete definition[key];
+      copied ||= key !== 'execute';
     }
+    return copied;
   }
-  function decorate(definition: Tool): void {
+  function decorate(definition: Tool, info: ToolInfo, copied: () => void): void {
     for (const key of FIELDS) {
       const value = definition[key];
       if (value && (typeof value === 'object' || typeof value === 'function') && origins.has(value)) {
         Object.defineProperty(definition, key, { ...Object.getOwnPropertyDescriptor(definition, key), value: origins.get(value) });
+        if (key !== 'execute') copied();
       }
     }
     const nativeCodemode = isNativeCodemode(definition);
@@ -109,18 +121,22 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
       if (descriptor?.configurable === false || (!descriptor && !Object.isExtensible(definition))) throw new Error(`Cannot decorate readonly tool property: ${key}`);
     }
     const parameters = nativeCodemode ? definition.parameters : decorateSchema(definition.parameters);
-    const nativeExecute = nativeCodemode ? codemodeExecute! : definition.execute, prepare = definition.prepareArguments;
-    const patch: Patch = new Map();
+    const nativeExecute = definition.execute, prepare = definition.prepareArguments;
+    const name = definition.name, registration = registrations.get(name) ?? {};
     const values = {
       parameters,
       prepareArguments(raw: unknown) {
-        // Preserve primitive native repair; transport mode defaults to auto.
-        const split = isRecord(raw) ? splitControl(raw) : undefined;
-        return prepare ? prepare.call(definition, split ? split.args : raw) : split ? split.args : raw;
+        // Only a top-level raw object can supply the transport field. A key
+        // produced by native repair must not slip past the decorated validator.
+        const input = isRecord(raw) ? splitControl(raw).args : raw;
+        const prepared = prepare ? prepare.call(definition, input) : input;
+        if (isRecord(prepared) && Object.hasOwn(prepared, CONTROL)) throw new Error(`Unexpected ${CONTROL} in prepared tool arguments`);
+        return prepared;
       },
       async execute(id: string, args: Record<string, unknown>, signal: AbortSignal | undefined, update: Update | undefined, ctx: ToolContext): Promise<Result> {
         assertActive();
         if (closing) throw new Error('Managed tool session is closing');
+        if (registrations.get(name) !== registration) throw new Error(`Managed tool ${name} was withdrawn before execution`);
         const frame = fence.calls.get(args);
         if (frame?.owner !== token) throw new Error('Managed tool execution requires the native lifecycle pipeline');
         // Before links raw and validated args; execute proves the whole permission
@@ -130,10 +146,10 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
         // observer. In particular mode:foreground alone would still detach on steer.
         const nestedRoot = frame.parent && scopes?.rootId(frame.parent);
         if (nestedRoot && mode !== 'background') return nativeExecute.call(definition, id, args, signal, update, ctx);
-        if (nativeCodemode) scopes ??= codemodeScopes(session);
+        const script = nativeCodemode ? (scopes ??= codemodeScopes(session)) : undefined;
         const lease = nativeCodemode || nestedRoot ? scopes!.begin(id, nativeCodemode) : undefined;
         let view: Promise<Result>;
-        try { view = run({ name: definition.name, id, args, signal, update, ctx, mode,
+        try { view = run({ name, id, args, signal, update, ctx, mode,
           codemodeRootId: lease?.rootId, onDetach: lease ? () => lease.detached() : undefined,
           onSettled: lease ? () => lease.end() : undefined,
           scope: lease?.scope, finalize: lease ? outcome => lease.finish(outcome) : undefined,
@@ -145,17 +161,23 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
             descriptors.signal = { value: jobSignal, enumerable: true };
             descriptors.tools = { ...descriptors.tools, get() { assertActive(); return ctx.tools; } };
             descriptors.executeTool = { ...descriptors.executeTool, value: (name: string, args: unknown, options?: Parameters<ToolContext['executeTool']>[2]) => {
-              assertActive(); return ctx.executeTool(name, args, { ...options, signal: options?.signal ?? jobSignal });
+              assertActive();
+              const execute = () => ctx.executeTool(name, args, { ...options, signal: options?.signal ?? jobSignal });
+              return script ? script.outsideStore(execute) : execute();
             } };
             const jobCtx = Object.defineProperties({}, descriptors) as ToolContext;
             // Empty-schema carrier never revalidates permission-mutated args.
-            return runToolCall({ type: 'toolCall', id, name: definition.name, arguments: {} }, {
-              tools: [{ name: definition.name, label: definition.label, description: '',
+            return runToolCall({ type: 'toolCall', id, name, arguments: {} }, {
+              tools: [{ name, label: definition.label, description: '',
                 parameters: { type: 'object', properties: {}, additionalProperties: false },
-                execute: (_id, _empty, signal, update) => withStoreOwner(() => {
-                  assertActive();
-                  if (closing || signal?.aborted) throw new Error('Codemode store owner has been cancelled');
-                }, () => nativeExecute.call(definition, id, args, signal, update, jobCtx)) }],
+                execute: (_id, _empty, signal, update) => {
+                  if (!script) return nativeExecute.call(definition, id, args, signal, update, jobCtx);
+                  const publish: Update | undefined = update && (partial => script.outsideStore(() => update(partial)));
+                  return script.withStoreOwner(() => {
+                    assertActive();
+                    if (closing || signal?.aborted) throw new Error('Codemode store owner has been cancelled');
+                  }, () => nativeExecute.call(definition, id, args, signal, publish, jobCtx));
+                } }],
               assistantMessage: CARRIER, context: { messages: [] }, signal: jobSignal, onUpdate,
               afterToolCall: inner => { assertActive(); return fence.native.call(session, { ...inner, args }, frame.parent); },
             });
@@ -165,12 +187,22 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
         return view;
       },
     };
+    // Pi's wrapper normally reads definition.execute at invocation time. Pin
+    // that field in each materialized AgentTool so restoring the losing raw
+    // definition cannot bypass admission after a suspended permission check.
+    const execute = session._toolRegistry && wrapRegisteredTool({
+      definition: Object.create(definition, { execute: { value: values.execute } }) as ToolDefinition,
+      sourceInfo: info.sourceInfo as SourceInfo,
+    }, runner as ExtensionRunner).execute;
+    const patch: Patch = { fields: new Map(), execute };
     for (const key of fields) {
-      const value = values[key]; patch.set(key, { saved: Object.getOwnPropertyDescriptor(definition, key), value });
+      const value = values[key]; patch.fields.set(key, { saved: Object.getOwnPropertyDescriptor(definition, key), value });
       origins.set(value, definition[key]);
       Object.defineProperty(definition, key, { configurable: true, enumerable: true, writable: true, value });
+      if (key !== 'execute') copied();
     }
     patches.set(definition, patch);
+    registrations.set(name, registration);
   }
   function reconcile(): boolean {
     if (!active()) return false;
@@ -180,27 +212,43 @@ export function manageTools(session: HostSession, config: Config, run: (call: Ma
     const isShell = (t: { name: string; sourceInfo?: { path?: string } }) =>
       (t.name === 'bash' || t.name === 'powershell') && t.sourceInfo?.path === `builtin:${t.name}`;
     nativeShells = new Set(tools.filter(isShell).map(t => session.getToolDefinition(t.name)).filter((d): d is Tool => !!d));
-    codemode = codemodeExecute && tools.some(t => t.name === 'codemode' && t.sourceInfo?.path === 'builtin:codemode')
+    codemode = tools.some(t => t.name === 'codemode' && t.sourceInfo?.path === 'builtin:codemode')
       ? session.getToolDefinition('codemode') : undefined;
     // Built-in MCP is a provider of external tools, not a native tool itself.
-    const definitions = new Set(tools.filter(t => isShell(t) || (t.name === 'codemode' && codemode)
-      || !t.sourceInfo?.path?.startsWith('builtin:') || t.sourceInfo.path === 'builtin:mcp')
-      .map(t => session.getToolDefinition(t.name)).filter((d): d is Tool => !!d));
-    let changed = false;
-    for (const [definition, patch] of patches) {
-      if (definitions.has(definition) && eligible(definition) && [...patch].every(([key, { value }]) => definition[key] === value)) continue;
-      restore(definition, patch); patches.delete(definition); changed = true;
+    const definitions = new Map<Tool, ToolInfo>();
+    for (const info of tools) {
+      if (!isShell(info) && !(info.name === 'codemode' && codemode)
+        && info.sourceInfo?.path?.startsWith('builtin:') && info.sourceInfo.path !== 'builtin:mcp') continue;
+      const definition = session.getToolDefinition(info.name);
+      if (definition) definitions.set(definition, info);
     }
-    for (const definition of definitions) if (!patches.has(definition)) {
-      try { decorate(definition); changed ||= patches.has(definition); }
+    let copied = false;
+    for (const [definition, patch] of patches) {
+      const stillRegistered = definitions.has(definition);
+      if (stillRegistered && eligible(definition) && [...patch.fields].every(([key, { value }]) => definition[key] === value)) continue;
+      if (restore(definition, patch) && stillRegistered) copied = true;
+      patches.delete(definition);
+    }
+    for (const [definition, info] of definitions) if (!patches.has(definition)) {
+      try { decorate(definition, info, () => { copied = true; }); }
       catch (error) { diagnostic(definition.name, String(error)); }
     }
-    return changed;
+    const names = new Set([...patches.keys()].map(definition => definition.name));
+    for (const name of registrations.keys()) if (!names.has(name)) registrations.delete(name);
+    return copied;
   }
   const refreshHook = () => {
+    if (!active()) return;
     refresh.call(loaderRuntime);
-    // Select the winner first; rebuild copied AgentTools only if raw fields changed.
+    // Only schemas and preparers are copied at refresh, not the raw execute.
     if (reconcile()) refresh.call(loaderRuntime);
+    if (!active()) return;
+    const declared = new Map(session.agent.state?.tools.map(tool => [tool.name, tool]));
+    for (const [definition, { execute }] of patches) if (execute) {
+      const registered = session._toolRegistry?.get(definition.name), model = declared.get(definition.name);
+      if (registered) registered.execute = execute;
+      if (model) model.execute = execute;
+    }
   };
   // Tag before entering permissions, so suspended approvals keep their original
   // generation even after reload. The native hook still owns the entire chain.

@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/compat';
 import { install } from '../src/extension.ts';
 import { validateConfig } from '../src/config.ts';
@@ -17,7 +18,7 @@ interface TurnPlan {
   calls?: ToolCall[] | ((context: { messages: readonly unknown[] }) => ToolCall[]);
 }
 
-async function setupSdk(plans: TurnPlan[], opts: { steerGraceMs?: number } = {}) {
+async function setupSdk(plans: TurnPlan[], opts: { steerGraceMs?: number; afterInstall?(pi: ExtensionAPI): void } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'meantime-steer-sdk-'));
   const gates = new Map<string, ReturnType<typeof deferred<void>>>();
   const starts = new Map<string, ReturnType<typeof deferred<void>>>();
@@ -105,6 +106,7 @@ async function setupSdk(plans: TurnPlan[], opts: { steerGraceMs?: number } = {})
           steerGraceMs: opts.steerGraceMs ?? 30_000,
         }),
       });
+      opts.afterInstall?.(pi);
     }],
   });
 
@@ -132,6 +134,24 @@ async function setupSdk(plans: TurnPlan[], opts: { steerGraceMs?: number } = {})
 
   return { session, gate, gates, starts, signals, seenContexts, errors, toolResult, tasks, close };
 }
+
+test('real SDK: input handled by a later extension never detaches the foreground call', async () => {
+  const h = await setupSdk([{ calls: [{ type: 'toolCall', id: 'held', name: 'slow_work', arguments: { key: 'one' } }] }], {
+    steerGraceMs: 0, afterInstall: pi => { pi.on('input', event => {
+      if (event.text === 'intercept me') return { action: 'handled' };
+    }); },
+  });
+  try {
+    const { gate, started } = h.gate('one');
+    const run = h.session.prompt('start'); await started.promise;
+    assert.equal(await h.session.steer('intercept me'), 'handled');
+    assert.equal(h.session.getSteeringMessages().length, 0);
+    assert.equal(h.tasks()[0]?.delivery, 'foreground');
+    gate.resolve(); await run;
+    assert.match(h.toolResult('held')!.content[0]!.text!, /done:one/);
+    assert.deepEqual(h.errors, []);
+  } finally { await h.close(); }
+});
 
 test('real SDK: thinking-phase steer detaches slow tool immediately and leaves next turn foreground once consumed', async () => {
   const thinking = deferred<void>(), releaseTurn1 = deferred<void>();
